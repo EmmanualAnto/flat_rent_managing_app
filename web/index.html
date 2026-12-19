@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="Manage properties, tenants, leases, and rent collection in one place.">
+  <meta name="theme-color" content="#4F46C1">
+
+  <!-- iOS / PWA meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Flat Rent Manager">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=2">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon.png?v=2">
+
+  <title>Flat Rent Manager</title>
+  <link rel="manifest" href="manifest.json?v=2">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background-color: #F3F4FA;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    #frm-web-splash {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background-color: #F3F4FA;
+      z-index: 9999;
+      transition: opacity 200ms ease-out;
+    }
+    #frm-web-splash img {
+      width: 84px;
+      height: 84px;
+      border-radius: 20px;
+      box-shadow: 0 8px 24px rgba(30, 27, 94, 0.14);
+    }
+    #frm-web-splash p {
+      margin-top: 14px;
+      font-size: 16px;
+      font-weight: 700;
+      color: #1E1B5E;
+      letter-spacing: -0.2px;
+    }
+  </style>
+</head>
+<body>
+  <div id="frm-web-splash" aria-label="Loading Flat Rent Manager">
+    <img src="icons/Icon-192.png?v=2" alt="Flat Rent Manager">
+    <p>Flat Rent Manager</p>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var el = document.getElementById('frm-web-splash');
+      if (el) {
+        el.style.opacity = '0';
+        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 220);
+      }
+    });
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
