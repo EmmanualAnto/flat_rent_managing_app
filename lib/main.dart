@@ -8,6 +8,7 @@ import 'screens/login_screen.dart';
 import 'screens/main_shell.dart';
 import 'supabase_config.dart';
 import 'theme.dart';
+import 'widgets/exit_confirmation_scope.dart';
 import 'widgets/screen_skeletons.dart';
 
 void main() async {
@@ -99,10 +100,10 @@ class MyApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => AppProvider()),
       ],
       child: MaterialApp(
-        title: 'Rent Manager',
+        title: 'Flat Rent Manager',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.theme,
-        home: const RootGate(),
+        home: const ExitConfirmationScope(child: RootGate()),
       ),
     );
   }

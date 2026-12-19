@@ -4,6 +4,7 @@ import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
+import '../widgets/app_loading.dart';
 import '../widgets/document_attachments.dart';
 import '../widgets/loading_button.dart';
 
@@ -337,6 +338,15 @@ class _MoveInScreenState extends State<MoveInScreen> {
             context,
             child: Column(
               children: [
+                if (p.loading && p.flats.isEmpty) ...[
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: InlineLoadingPill(
+                      message: 'Loading properties and flats...',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _stepIndicator(),
                 const SizedBox(height: 18),
                 _step == 0 ? _buildStep1(p, vacantFlats) : _buildStep2(p),

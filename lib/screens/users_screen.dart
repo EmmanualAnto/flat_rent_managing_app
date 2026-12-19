@@ -8,6 +8,8 @@ import '../services/api_service.dart';
 import '../services/data_store.dart';
 import '../theme.dart';
 import '../widgets/account_menu_button.dart';
+import '../widgets/app_fab.dart';
+import '../widgets/app_loading.dart';
 import '../widgets/loading_button.dart';
 import '../widgets/screen_skeletons.dart';
 
@@ -433,11 +435,11 @@ class _UsersScreenState extends State<UsersScreen> {
           const SizedBox(width: 4),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: AppFab(
         heroTag: 'users_add',
         onPressed: _showAddDialog,
-        icon: const Icon(Icons.person_add),
-        label: const Text('Add User'),
+        icon: Icons.person_add_alt_1_rounded,
+        label: 'Add User',
       ),
       body: R.constrain(
         context,
@@ -475,8 +477,18 @@ class _UsersScreenState extends State<UsersScreen> {
                     ? const Center(child: Text('No users yet'))
                     : RefreshIndicator(
                         onRefresh: _load,
-                        child: ListView.builder(
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                        child: Column(
+                          children: [
+                            if (_loading && _users.isNotEmpty)
+                              const BrandedProgressBar(height: 2),
+                            Expanded(
+                              child: ListView.builder(
+                          padding: EdgeInsets.fromLTRB(
+                            16,
+                            12,
+                            16,
+                            104 + MediaQuery.paddingOf(context).bottom,
+                          ),
                           itemCount:
                               _users.length + (AppConfig.isDemoMode ? 1 : 0),
                           itemBuilder: (context, i) {
@@ -613,6 +625,9 @@ class _UsersScreenState extends State<UsersScreen> {
                               ),
                             );
                           },
+                        ),
+                            ),
+                          ],
                         ),
                       ),
       ),

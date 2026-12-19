@@ -222,73 +222,104 @@ class TenantDetailsScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                _infoCard(
-                  'Contact Information',
-                  icon: Icons.contact_mail_outlined,
-                  children: [
-                    _phoneRow(context, 'Phone', t.phone),
-                    if (t.phone2.isNotEmpty)
-                      _phoneRow(context, 'Alternate Phone', t.phone2),
-                    if (t.ksebNo.isNotEmpty) _row('KSEB Consumer No', t.ksebNo),
-                    if (t.address.isNotEmpty) _row('Address', t.address),
-                    if (t.idProof.isNotEmpty) _row('ID Proof', t.idProof),
-                  ],
-                ),
-                if (activeLease != null) ..._buildLeaseSection(context, t, activeLease),
-                _DocumentSection(tenant: t),
-                if (leases.isNotEmpty)
-                  _infoCard(
-                    'Lease History',
-                    icon: Icons.history_edu_outlined,
-                    children: leases.map((l) {
-                      String flatLabel = l.flatNumber ?? '';
-                      String bldLabel = l.buildingName ?? '';
-                      if (flatLabel.isEmpty || bldLabel.isEmpty) {
-                        final flat = p.getFlat(l.flatId);
-                        if (flat != null) {
-                          if (flatLabel.isEmpty) flatLabel = flat.flatNumber;
-                          final bld = p.getBuilding(flat.buildingId);
-                          if (bldLabel.isEmpty) bldLabel = bld?.buildingName ?? '';
-                        }
-                      }
-                      return ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(
-                          '${flatLabel.isNotEmpty ? 'Flat $flatLabel' : '-'} · ${bldLabel.isNotEmpty ? bldLabel : '-'}',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 14,
-                            color: AppTheme.textPrimary,
-                          ),
+                const SizedBox(height: 12),
+                LayoutBuilder(
+                  builder: (_, constraints) {
+                    final leftCol = Column(
+                      children: [
+                        _infoCard(
+                          'Contact Information',
+                          icon: Icons.contact_mail_outlined,
+                          children: [
+                            _phoneRow(context, 'Phone', t.phone),
+                            if (t.phone2.isNotEmpty)
+                              _phoneRow(context, 'Alternate Phone', t.phone2),
+                            if (t.ksebNo.isNotEmpty) _row('KSEB Consumer No', t.ksebNo),
+                            if (t.address.isNotEmpty) _row('Address', t.address),
+                            if (t.idProof.isNotEmpty) _row('ID Proof', t.idProof),
+                          ],
                         ),
-                        subtitle: Text(
-                          '${l.leaseStart} → ${l.leaseEnd} · Deposit ₹${l.securityDeposit.toStringAsFixed(0)}'
-                          '${l.advanceMonths > 0 ? ' · ${l.advanceMonths}m adv' : ''} · '
-                          '${l.moveOutDate != null ? 'Moved out ${l.moveOutDate}' : 'Active'}',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: AppTheme.textSecondary,
-                          ),
-                        ),
-                        trailing: Text(
-                          '₹${p.rentFor(l).toStringAsFixed(0)}',
-                          style: AppTheme.moneyStyle(
-                            fontSize: 14,
-                            color: AppTheme.primaryDark,
-                          ),
-                        ),
+                        if (activeLease != null) ..._buildLeaseSection(context, t, activeLease),
+                        _DocumentSection(tenant: t),
+                      ],
+                    );
+
+                    final rightCol = leases.isEmpty
+                        ? null
+                        : Column(
+                            children: [
+                              _infoCard(
+                                'Lease History',
+                                icon: Icons.history_edu_outlined,
+                                children: leases.map((l) {
+                                  String flatLabel = l.flatNumber ?? '';
+                                  String bldLabel = l.buildingName ?? '';
+                                  if (flatLabel.isEmpty || bldLabel.isEmpty) {
+                                    final flat = p.getFlat(l.flatId);
+                                    if (flat != null) {
+                                      if (flatLabel.isEmpty) flatLabel = flat.flatNumber;
+                                      final bld = p.getBuilding(flat.buildingId);
+                                      if (bldLabel.isEmpty) bldLabel = bld?.buildingName ?? '';
+                                    }
+                                  }
+                                  return ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    title: Text(
+                                      '${flatLabel.isNotEmpty ? 'Flat $flatLabel' : '-'} · ${bldLabel.isNotEmpty ? bldLabel : '-'}',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 14,
+                                        color: AppTheme.textPrimary,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      '${l.leaseStart} → ${l.leaseEnd} · Deposit ₹${l.securityDeposit.toStringAsFixed(0)}'
+                                      '${l.advanceMonths > 0 ? ' · ${l.advanceMonths}m adv' : ''} · '
+                                      '${l.moveOutDate != null ? 'Moved out ${l.moveOutDate}' : 'Active'}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: AppTheme.textSecondary,
+                                      ),
+                                    ),
+                                    trailing: Text(
+                                      '₹${p.rentFor(l).toStringAsFixed(0)}',
+                                      style: AppTheme.moneyStyle(
+                                        fontSize: 14,
+                                        color: AppTheme.primaryDark,
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                              _infoCard(
+                                'Payment History',
+                                icon: Icons.receipt_long_outlined,
+                                children: [
+                                  _PaymentHistory(leases: leases),
+                                ],
+                              ),
+                            ],
+                          );
+
+                    if (constraints.maxWidth >= 880 && rightCol != null) {
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(flex: 5, child: leftCol),
+                          const SizedBox(width: 16),
+                          Expanded(flex: 6, child: rightCol),
+                        ],
                       );
-                    }).toList(),
-                  ),
-                if (leases.isNotEmpty)
-                  _infoCard(
-                    'Payment History',
-                    icon: Icons.receipt_long_outlined,
-                    children: [
-                      _PaymentHistory(leases: leases),
-                    ],
-                  ),
+                    }
+                    return Column(
+                      children: [
+                        leftCol,
+                        if (rightCol != null) rightCol,
+                      ],
+                    );
+                  },
+                ),
               ],
             ),
           ),
@@ -536,7 +567,6 @@ class TenantDetailsScreen extends StatelessWidget {
                       leaseId: al.id!,
                       tenantName: t.name,
                       flatNo: al.flatNumber ?? '',
-                      amount: monthlyRent,
                     ),
                   ),
                 ),
@@ -922,10 +952,22 @@ class _PaymentHistoryState extends State<_PaymentHistory> {
     }
 
     final visible = _showAll ? payments : payments.take(10).toList();
+    const monthNames = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
 
     return Column(
       children: [
-        ...visible.map((pmt) {
+        ...visible.asMap().entries.map((entry) {
+          final index = entry.key;
+          final pmt = entry.value;
+          final lease = p.getLease(pmt.leaseId);
+          final originalRent =
+              pmt.monthlyRent ?? (lease != null ? p.rentFor(lease) : null);
+          final periodLabel = (pmt.month >= 1 && pmt.month <= 12)
+              ? '${monthNames[pmt.month - 1]} ${pmt.year}'
+              : '${pmt.month}/${pmt.year}';
           final statusLabel = pmt.settled
               ? 'Settled'
               : (pmt.status == 'paid'
@@ -934,37 +976,118 @@ class _PaymentHistoryState extends State<_PaymentHistory> {
           final statusColor = (pmt.settled || pmt.status == 'paid')
               ? AppTheme.success
               : (pmt.status == 'partial' ? AppTheme.warning : AppTheme.danger);
-          final details = [
-            pmt.paymentMethod,
-            pmt.paymentDate,
-            if (pmt.discount > 0) 'Disc ₹${pmt.discount.toStringAsFixed(0)}',
-            if (pmt.discount > 0) 'Net ₹${pmt.amount.toStringAsFixed(0)}',
-            if (pmt.balance > 0) 'Bal ₹${pmt.balance.toStringAsFixed(0)}',
-            if (pmt.balance < 0) 'Adv ₹${(-pmt.balance).toStringAsFixed(0)}',
-          ].join(' · ');
 
-          return ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              '₹${pmt.amountPaid.toStringAsFixed(0)} · ${pmt.month}/${pmt.year}',
-              style: AppTheme.moneyStyle(fontSize: 14, color: AppTheme.primaryDark),
+          return Container(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            decoration: BoxDecoration(
+              border: index < visible.length - 1
+                  ? const Border(bottom: BorderSide(color: AppTheme.border))
+                  : null,
             ),
-            subtitle: Text(
-              details,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                IconButton(
-                  tooltip: 'Share receipt',
-                  icon: const Icon(Icons.share_outlined, size: 20, color: AppTheme.primary),
-                  onPressed: () => _shareReceiptAsWhatsApp(context, pmt),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '₹${pmt.amountPaid.toStringAsFixed(0)}',
+                            style: AppTheme.moneyStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                              color: statusColor,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '$periodLabel · ${pmt.paymentMethod} · ${pmt.paymentDate}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: 'Share receipt',
+                      icon: const Icon(
+                        Icons.share_outlined,
+                        size: 20,
+                        color: AppTheme.primary,
+                      ),
+                      onPressed: () => _shareReceiptAsWhatsApp(context, pmt),
+                    ),
+                    AppTheme.statusChip(statusLabel, statusColor),
+                  ],
                 ),
-                AppTheme.statusChip(statusLabel, statusColor),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  children: [
+                    if (originalRent != null)
+                      Text(
+                        'Original Rent: ₹${originalRent.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                    if (pmt.discount > 0) ...[
+                      Text(
+                        'Discount Granted: -₹${pmt.discount.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.info,
+                        ),
+                      ),
+                      Text(
+                        'Net Payable: ₹${pmt.amount.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.textPrimary,
+                        ),
+                      ),
+                    ] else if (originalRent != null &&
+                        (pmt.amount - originalRent).abs() > 0.5)
+                      Text(
+                        'Net Payable: ₹${pmt.amount.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.textPrimary,
+                        ),
+                      ),
+                    if (pmt.balance > 0)
+                      Text(
+                        'Remaining Balance: ₹${pmt.balance.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.danger,
+                        ),
+                      )
+                    else if (pmt.balance < 0)
+                      Text(
+                        'Advance Payment: ₹${(-pmt.balance).toStringAsFixed(0)}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.info,
+                        ),
+                      ),
+                  ],
+                ),
               ],
             ),
           );

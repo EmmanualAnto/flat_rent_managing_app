@@ -983,6 +983,40 @@ class AppProvider extends ChangeNotifier {
     return enriched;
   }
 
+  Future<List<RentPayment>> addPaymentsBatch(List<RentPayment> batch) async {
+    if (batch.isEmpty) return const [];
+    if (batch.length == 1) {
+      return [await addPayment(batch.first)];
+    }
+
+    final savedList = <RentPayment>[];
+    for (final item in batch) {
+      RentPayment saved;
+      if (AppConfig.isDemoMode) {
+        saved = await _store.insertPayment(item);
+        _isOnline = true;
+      } else {
+        try {
+          saved = await _api.createPayment(item);
+          _isOnline = true;
+        } catch (e) {
+          if (savedList.isNotEmpty) {
+            final partialEnriched = savedList.map(_enrichPayment).toList();
+            await _commitAndPersist(
+              () => _payments = [..._payments, ...partialEnriched],
+            );
+          }
+          throw CrudFailure(_friendlyCrudError('record payment', e));
+        }
+      }
+      savedList.add(saved);
+    }
+
+    final enriched = savedList.map(_enrichPayment).toList();
+    await _commitAndPersist(() => _payments = [..._payments, ...enriched]);
+    return enriched;
+  }
+
   List<Map<String, dynamic>> _computeDueLocally() {
     final result = <int, Map<String, dynamic>>{};
     for (var lease in _leases.where((l) => l.moveOutDate == null)) {
@@ -1079,6 +1113,25 @@ class AppProvider extends ChangeNotifier {
     );
     if (id != null) _duesCache[id] = result;
     return result;
+  }
+
+  RentCollectionProgress get portfolioCollectionProgress =>
+      RentCalculator.computeCollectionProgress(
+        activeLeases: _leases.where((l) => l.moveOutDate == null),
+        rentForLease: rentFor,
+        paymentsForLease: getPaymentsByLease,
+      );
+
+  RentCollectionProgress buildingCollectionProgress(int buildingId) {
+    final buildingFlatIds =
+        _flats.where((f) => f.buildingId == buildingId).map((f) => f.id).toSet();
+    return RentCalculator.computeCollectionProgress(
+      activeLeases: _leases.where(
+        (l) => l.moveOutDate == null && buildingFlatIds.contains(l.flatId),
+      ),
+      rentForLease: rentFor,
+      paymentsForLease: getPaymentsByLease,
+    );
   }
 
   Future<void> addAmenityToCatalog(Map<String, dynamic> amenity) async {

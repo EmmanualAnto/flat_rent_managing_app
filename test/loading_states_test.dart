@@ -9,9 +9,13 @@ import 'package:flat_rent_manager/app_config.dart';
 import 'package:flat_rent_manager/models/flat_model.dart';
 import 'package:flat_rent_manager/providers/app_provider.dart';
 import 'package:flat_rent_manager/providers/auth_provider.dart';
+import 'package:flat_rent_manager/screens/building_details_screen.dart';
 import 'package:flat_rent_manager/screens/collect_rent_screen.dart';
 import 'package:flat_rent_manager/screens/home_screen.dart';
+import 'package:flat_rent_manager/screens/move_in_screen.dart';
+import 'package:flat_rent_manager/screens/move_out_screen.dart';
 import 'package:flat_rent_manager/screens/payments_screen.dart';
+import 'package:flat_rent_manager/screens/reports_screen.dart';
 import 'package:flat_rent_manager/services/data_store.dart';
 import 'package:flat_rent_manager/theme.dart';
 import 'package:flat_rent_manager/widgets/app_loading.dart';
@@ -24,6 +28,8 @@ class _ControlledAppProvider extends AppProvider {
   bool fakeRefreshing = false;
   String? fakeError;
   List<Building> fakeBuildings = const [];
+  List<Flat> fakeFlats = const [];
+  int fakeWriteVersion = 0;
   int loadAllCalls = 0;
 
   @override
@@ -37,6 +43,12 @@ class _ControlledAppProvider extends AppProvider {
 
   @override
   List<Building> get buildings => fakeBuildings;
+
+  @override
+  List<Flat> get flats => fakeFlats;
+
+  @override
+  int get writeVersion => fakeWriteVersion;
 
   @override
   int get totalBuildings => fakeBuildings.length;
@@ -448,16 +460,215 @@ void main() {
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
   });
+
+  testWidgets('ReportsScreen shows skeleton instead of empty-state flash during initial load and handles retry and genuine empty state',
+      (tester) async {
+    final fakeApp = _ControlledAppProvider()..fakeLoading = true;
+    final auth = AuthProvider();
+    addTearDown(() {
+      fakeApp.dispose();
+      auth.dispose();
+    });
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<AppProvider>.value(value: fakeApp),
+        ],
+        child: MaterialApp(theme: AppTheme.theme, home: const ReportsScreen()),
+      ),
+    );
+    // Inspect first frame immediately (before any post-frame callbacks complete).
+    expect(find.byType(ReportsSkeleton), findsOneWidget);
+    expect(find.text('No rent records found for selected month'), findsNothing);
+    expect(find.byTooltip('Export Report'), findsNothing);
+
+    await tester.pump();
+    expect(find.byType(ReportsSkeleton), findsOneWidget);
+    expect(find.text('No rent records found for selected month'), findsNothing);
+
+    // Initial load failure shows ScreenErrorState with Retry.
+    fakeApp.fakeLoading = false;
+    fakeApp.fakeError = 'Network unreachable';
+    fakeApp.notify();
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(ScreenErrorState), findsOneWidget);
+    expect(find.text('No rent records found for selected month'), findsNothing);
+
+    await tester.tap(find.text('Retry'));
+    expect(fakeApp.loadAllCalls, 1);
+
+    // Genuinely empty completion shows empty state only after loading finishes.
+    fakeApp.fakeError = null;
+    fakeApp.fakeWriteVersion++;
+    fakeApp.notify();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('No rent records found for selected month'), findsOneWidget);
+  });
+
+  testWidgets('ReportsScreen computes synchronously on first frame when AppProvider already has data',
+      (tester) async {
+    final store = DataStore();
+    store.activateForUser('1', 'admin');
+    await store.clearAllForCurrentUser();
+    await store.resetDemoUsers();
+
+    final auth = AuthProvider();
+    await auth.restore();
+    final app = AppProvider();
+    await app.bindSession('${auth.user!['id']}');
+    await app.flushPersistence();
+    addTearDown(() async {
+      await app.flushPersistence();
+      app.dispose();
+      auth.dispose();
+    });
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<AppProvider>.value(value: app),
+        ],
+        child: MaterialApp(theme: AppTheme.theme, home: const ReportsScreen()),
+      ),
+    );
+    // First frame already shows report data with zero flash of empty state or skeleton.
+    expect(find.text('No rent records found for selected month'), findsNothing);
+    expect(find.byType(ReportsSkeleton), findsNothing);
+    expect(find.textContaining('A-101'), findsWidgets);
+  });
+
+  testWidgets('BuildingDetails, CollectRent, MoveIn, and MoveOut do not flash empty states while AppProvider is loading',
+      (tester) async {
+    final fakeApp = _ControlledAppProvider()..fakeLoading = true;
+    final auth = AuthProvider();
+    addTearDown(() {
+      fakeApp.dispose();
+      auth.dispose();
+    });
+
+    for (final screen in [
+      BuildingDetailsScreen(building: Building(id: 1, buildingName: 'Sunrise')),
+      const CollectRentScreen(),
+      const MoveInScreen(),
+      const MoveOutScreen(),
+    ]) {
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AuthProvider>.value(value: auth),
+            ChangeNotifierProvider<AppProvider>.value(value: fakeApp),
+          ],
+          child: MaterialApp(theme: AppTheme.theme, home: screen),
+        ),
+      );
+      expect(find.text('No flats in this building yet'), findsNothing);
+      expect(
+        find.text('No occupied flats available. Move a tenant into a vacant flat first.'),
+        findsNothing,
+      );
+      expect(find.byType(InlineLoadingPill), findsOneWidget);
+    }
+  });
+
+  testWidgets('CollectRentScreen clears "Recording payment..." before showing receipt and never shows receipt on failed save',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = DataStore();
+    store.activateForUser('1', 'admin');
+    await store.clearAllForCurrentUser();
+    await store.resetDemoUsers();
+
+    final auth = AuthProvider();
+    await auth.restore();
+    final app = _CountingPaymentAppProvider()..shouldFailNext = true;
+    await app.bindSession('${auth.user!['id']}');
+    await app.flushPersistence();
+    addTearDown(() async {
+      await app.flushPersistence();
+      app.dispose();
+      auth.dispose();
+    });
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<AppProvider>.value(value: app),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.theme,
+          home: const CollectRentScreen(leaseId: 2),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final recordBtn = find.widgetWithText(LoadingButton, 'Record Payment');
+    await tester.ensureVisible(recordBtn);
+
+    // 1. Failed save: loading appears during pending save, then clears with error & NO receipt.
+    await tester.tap(recordBtn);
+    await tester.pump();
+    expect(find.text('Recording payment...'), findsOneWidget);
+    expect(find.text('Payment Receipt'), findsNothing);
+
+    app.addPaymentGate.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Payment Receipt'), findsNothing);
+    expect(find.text('Recording payment...'), findsNothing);
+    expect(find.text('Record Payment'), findsOneWidget);
+    expect(find.text('Could not record payment — please try again'), findsOneWidget);
+
+    // 2. Retry succeeds: loading clears BEFORE receipt appears, background button shows "Payment Recorded".
+    app.shouldFailNext = false;
+    app.addPaymentGate = Completer<void>();
+
+    await tester.tap(find.widgetWithText(LoadingButton, 'Record Payment'));
+    await tester.pump();
+    expect(find.text('Recording payment...'), findsOneWidget);
+    expect(find.text('Payment Receipt'), findsNothing);
+
+    // Duplicate tap while persisting must be ignored.
+    await tester.tap(find.byType(LoadingButton), warnIfMissed: false);
+    await tester.pump();
+
+    app.addPaymentGate.complete();
+    await tester.pump();
+    await tester.runAsync(() => app.flushPersistence());
+    await tester.pumpAndSettle();
+
+    expect(app.addPaymentCalls, 2); // 1 failed + 1 retry
+    expect(find.text('Payment Receipt'), findsOneWidget);
+    expect(find.text('Recording payment...'), findsNothing);
+    expect(find.text('Payment Recorded'), findsOneWidget);
+
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+  });
 }
 
 class _CountingPaymentAppProvider extends AppProvider {
   int addPaymentCalls = 0;
-  final Completer<void> addPaymentGate = Completer<void>();
+  bool shouldFailNext = false;
+  Completer<void> addPaymentGate = Completer<void>();
 
   @override
   Future<RentPayment> addPayment(RentPayment p) async {
     addPaymentCalls++;
     await addPaymentGate.future;
+    if (shouldFailNext) {
+      throw StateError('Simulated save failure');
+    }
     return super.addPayment(p);
   }
 }

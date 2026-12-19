@@ -245,8 +245,8 @@ void main() {
       await tester.pump();
 
       expect(find.widgetWithText(TextFormField, '9000'), findsOneWidget);
-      expect(find.text('Original Rent'), findsOneWidget);
-      expect(find.text('-₹1000'), findsOneWidget);
+      expect(find.text('Monthly Rent'), findsWidgets);
+      expect(find.text('-₹1000'), findsWidgets);
       expect(find.text('Net Payable'), findsOneWidget);
       expect(find.text('Advance Payment'), findsNothing);
 

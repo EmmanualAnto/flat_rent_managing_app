@@ -5,6 +5,7 @@ import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
 import '../widgets/account_menu_button.dart';
+import '../widgets/app_fab.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/edit_tenant_dialog.dart';
 import '../widgets/loading_button.dart';
@@ -147,67 +148,126 @@ class _TenantsScreenState extends State<TenantsScreen> {
                                     style: TextStyle(color: AppTheme.textSecondary),
                                   ),
                                 )
-                              : ListView.builder(
-                                  keyboardDismissBehavior:
-                                      ScrollViewKeyboardDismissBehavior.onDrag,
-                                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-                                  itemCount: filtered.length,
-                                  itemBuilder: (_, i) {
-                                    final t = filtered[i];
-                                    final flatDisplay = tenantFlatMap[t.id!] ?? '';
-                                    final buildingDisplay =
-                                        tenantBuildingMap[t.id!] ?? '';
-                                    final movedOut = isTenantMovedOut(t.id!);
-                                    final pendingAmt =
-                                        tenantPendingMap[t.id!] ?? 0;
-                                    final initial = t.name.trim().isNotEmpty
-                                        ? t.name.trim()[0].toUpperCase()
-                                        : '?';
-                                    final flatLocation = [
-                                      if (flatDisplay.isNotEmpty)
-                                        'Flat $flatDisplay',
-                                      if (buildingDisplay.isNotEmpty)
-                                        buildingDisplay,
-                                    ].join(' · ');
-
-                                    return Container(
-                                      margin: const EdgeInsets.only(bottom: 12),
-                                      decoration: AppTheme.cardDecoration(
-                                        radius: AppTheme.radiusLg,
-                                      ),
-                                      child: InkWell(
-                                        borderRadius:
-                                            BorderRadius.circular(AppTheme.radiusLg),
-                                        onTap: () => Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (_) => TenantDetailsScreen(
-                                              tenantId: t.id!,
-                                            ),
-                                          ),
+                              : LayoutBuilder(
+                                  builder: (_, constraints) {
+                                    final cols = R.cardGridCols(constraints.maxWidth);
+                                    if (cols == 1) {
+                                      return ListView.builder(
+                                        keyboardDismissBehavior:
+                                            ScrollViewKeyboardDismissBehavior.onDrag,
+                                        padding: EdgeInsets.fromLTRB(
+                                          16,
+                                          8,
+                                          16,
+                                          104 + MediaQuery.paddingOf(context).bottom,
                                         ),
-                                        child: Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                              14, 14, 6, 14),
-                                          child: Row(
-                                            children: [
-                                              Container(
-                                                width: 46,
-                                                height: 46,
-                                                decoration: BoxDecoration(
-                                                  color: movedOut
-                                                      ? AppTheme.surfaceSubtle
-                                                      : AppTheme.lavender,
-                                                  shape: BoxShape.circle,
-                                                  border: Border.all(
-                                                    color: (movedOut
-                                                            ? AppTheme.textSecondary
-                                                            : AppTheme.primary)
-                                                        .withValues(alpha: 0.2),
-                                                  ),
-                                                ),
-                                                child: Center(
-                                                  child: Text(
+                                        itemCount: filtered.length,
+                                        itemBuilder: (_, i) => _buildTenantCard(
+                                          context,
+                                          p,
+                                          filtered[i],
+                                          tenantFlatMap,
+                                          tenantBuildingMap,
+                                          isTenantMovedOut,
+                                          tenantPendingMap,
+                                        ),
+                                      );
+                                    }
+                                    return GridView.builder(
+                                      keyboardDismissBehavior:
+                                          ScrollViewKeyboardDismissBehavior.onDrag,
+                                      padding: EdgeInsets.fromLTRB(
+                                        16,
+                                        8,
+                                        16,
+                                        104 + MediaQuery.paddingOf(context).bottom,
+                                      ),
+                                      itemCount: filtered.length,
+                                      gridDelegate:
+                                          SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: cols,
+                                        crossAxisSpacing: 12,
+                                        mainAxisSpacing: 12,
+                                        mainAxisExtent: 128,
+                                      ),
+                                      itemBuilder: (_, i) => _buildTenantCard(
+                                        context,
+                                        p,
+                                        filtered[i],
+                                        tenantFlatMap,
+                                        tenantBuildingMap,
+                                        isTenantMovedOut,
+                                        tenantPendingMap,
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+      floatingActionButton: AppFab(
+        heroTag: 'move_in_fab',
+        onPressed: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const MoveInScreen()),
+        ),
+        icon: Icons.person_add_alt_1_rounded,
+        label: 'Move In',
+      ),
+    );
+  }
+
+  Widget _buildTenantCard(
+    BuildContext context,
+    AppProvider p,
+    Tenant t,
+    Map<int, String> tenantFlatMap,
+    Map<int, String> tenantBuildingMap,
+    bool Function(int) isTenantMovedOut,
+    Map<int, double> tenantPendingMap, {
+    bool inGrid = false,
+  }) {
+    final flatDisplay = tenantFlatMap[t.id!] ?? '';
+    final buildingDisplay = tenantBuildingMap[t.id!] ?? '';
+    final movedOut = isTenantMovedOut(t.id!);
+    final pendingAmt = tenantPendingMap[t.id!] ?? 0;
+    final initial =
+        t.name.trim().isNotEmpty ? t.name.trim()[0].toUpperCase() : '?';
+    final flatLocation = [
+      if (flatDisplay.isNotEmpty) 'Flat $flatDisplay',
+      if (buildingDisplay.isNotEmpty) buildingDisplay,
+    ].join(' · ');
+
+    return Container(
+      margin: inGrid ? EdgeInsets.zero : const EdgeInsets.only(bottom: 12),
+      decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => TenantDetailsScreen(tenantId: t.id!),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 6, 14),
+          child: Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: movedOut ? AppTheme.surfaceSubtle : AppTheme.lavender,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: (movedOut ? AppTheme.textSecondary : AppTheme.primary)
+                        .withValues(alpha: 0.2),
+                  ),
+                ),
+                child: Center(
+                  child: Text(
                                                     initial,
                                                     style: TextStyle(
                                                       color: movedOut
@@ -381,23 +441,6 @@ class _TenantsScreenState extends State<TenantsScreen> {
                                         ),
                                       ),
                                     );
-                                  },
-                                ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'move_in_fab',
-        onPressed: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const MoveInScreen()),
-        ),
-        icon: const Icon(Icons.person_add),
-        label: const Text('Move In'),
-      ),
-    );
   }
 
   void _deleteTenant(BuildContext ctx, Tenant t, AppProvider p) {

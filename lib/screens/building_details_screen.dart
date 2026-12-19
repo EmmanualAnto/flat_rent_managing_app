@@ -5,7 +5,10 @@ import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
+import '../widgets/app_fab.dart';
+import '../widgets/app_loading.dart';
 import '../widgets/loading_button.dart';
+import '../widgets/rent_collection_progress.dart';
 import 'add_edit_building_screen.dart';
 import 'add_edit_flat_screen.dart';
 import 'move_in_screen.dart';
@@ -23,7 +26,7 @@ class BuildingDetailsScreen extends StatelessWidget {
     final occupiedCount = flats.where((f) => f.status == 'occupied').length;
     final totalMonthlyRent = flats.fold<double>(0, (s, f) => s + f.monthlyRent);
     final location = [current.address, current.area].where((e) => e.isNotEmpty).join(' · ');
-    final occupancyRatio = flats.isEmpty ? 0.0 : occupiedCount / flats.length;
+    final progress = p.buildingCollectionProgress(current.id!);
 
     return Scaffold(
       appBar: AppBar(
@@ -63,7 +66,12 @@ class BuildingDetailsScreen extends StatelessWidget {
         child: R.constrain(
           context,
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              12,
+              16,
+              104 + MediaQuery.paddingOf(context).bottom,
+            ),
             children: [
               Container(
                 margin: const EdgeInsets.only(bottom: 14),
@@ -117,14 +125,10 @@ class BuildingDetailsScreen extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(99),
-                      child: LinearProgressIndicator(
-                        value: occupancyRatio,
-                        minHeight: 5,
-                        backgroundColor: Colors.white.withValues(alpha: 0.18),
-                        color: const Color(0xFF6EE7B7),
-                      ),
+                    RentCollectionProgressBar(
+                      progress: progress,
+                      scopeLabel: 'Building Rent Collection · Completed Months',
+                      onDark: true,
                     ),
                     const SizedBox(height: 12),
                     Wrap(
@@ -189,26 +193,54 @@ class BuildingDetailsScreen extends StatelessWidget {
                   label: const Text('Add Flat'),
                 ),
               ),
-              if (flats.isEmpty)
+              if (p.loading && flats.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Center(
+                    child: InlineLoadingPill(message: 'Loading flats...'),
+                  ),
+                )
+              else if (flats.isEmpty)
                 AppTheme.emptyStateCard(
                   icon: Icons.home_outlined,
                   title: 'No flats in this building yet',
                   subtitle: 'Tap Add Flat to create units and set monthly rent.',
                 )
               else
-                ...flats.map((f) => _flatCard(context, f, p, current)),
+                LayoutBuilder(
+                  builder: (_, constraints) {
+                    final cols = constraints.maxWidth >= 700 ? 2 : 1;
+                    if (cols == 1) {
+                      return Column(
+                        children: flats.map((f) => _flatCard(context, f, p, current)).toList(),
+                      );
+                    }
+                    const spacing = 12.0;
+                    final cardW = (constraints.maxWidth - spacing) / 2;
+                    return Wrap(
+                      spacing: spacing,
+                      runSpacing: 0,
+                      children: flats
+                          .map((f) => SizedBox(
+                                width: cardW,
+                                child: _flatCard(context, f, p, current),
+                              ))
+                          .toList(),
+                    );
+                  },
+                ),
             ],
           ),
         ),
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: AppFab(
         heroTag: 'add_flat_fab',
         onPressed: () => Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => AddEditFlatScreen(buildingId: building.id)),
         ),
-        icon: const Icon(Icons.add),
-        label: const Text('Add Flat'),
+        icon: Icons.add_rounded,
+        label: 'Add Flat',
       ),
     );
   }

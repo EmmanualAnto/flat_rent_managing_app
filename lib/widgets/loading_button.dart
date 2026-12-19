@@ -14,6 +14,7 @@ class LoadingButton extends StatefulWidget {
   final double height;
   final bool busy;
   final bool enabled;
+  final bool manageLoading;
 
   const LoadingButton({
     super.key,
@@ -27,6 +28,7 @@ class LoadingButton extends StatefulWidget {
     this.height = 50,
     this.busy = false,
     this.enabled = true,
+    this.manageLoading = true,
   });
 
   @override
@@ -40,7 +42,9 @@ class _LoadingButtonState extends State<LoadingButton> {
 
   Future<void> _handle() async {
     if (_isLoading || !widget.enabled || widget.onPressed == null) return;
-    setState(() => _internalLoading = true);
+    if (widget.manageLoading) {
+      setState(() => _internalLoading = true);
+    }
     try {
       await widget.onPressed!();
     } catch (e, st) {
@@ -53,7 +57,9 @@ class _LoadingButtonState extends State<LoadingButton> {
         ),
       );
     } finally {
-      if (mounted) setState(() => _internalLoading = false);
+      if (widget.manageLoading && mounted) {
+        setState(() => _internalLoading = false);
+      }
     }
   }
 

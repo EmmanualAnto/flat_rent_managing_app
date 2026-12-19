@@ -6,8 +6,10 @@ import '../responsive.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../widgets/account_menu_button.dart';
+import '../widgets/app_fab.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/brand_logo.dart';
+import '../widgets/rent_collection_progress.dart';
 import '../widgets/screen_skeletons.dart';
 import 'building_details_screen.dart';
 import 'collect_rent_screen.dart';
@@ -97,7 +99,12 @@ class _HomeScreenState extends State<HomeScreen> {
                 context,
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    12,
+                    16,
+                    104 + MediaQuery.paddingOf(context).bottom,
+                  ),
                   children: [
                     _buildOverviewHero(p),
                     const SizedBox(height: 16),
@@ -134,21 +141,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: AppFab(
         heroTag: 'dashboard_collect_rent',
         onPressed: () => Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => const CollectRentScreen()),
         ),
-        icon: const Icon(Icons.add),
-        label: const Text('Collect Rent'),
+        icon: Icons.add_rounded,
+        label: 'Collect Rent',
       ),
     );
   }
 
   Widget _buildOverviewHero(AppProvider p) {
     final hasPending = p.pendingRent > 0;
-    final occupancyRatio = p.totalFlats == 0 ? 0.0 : p.occupiedFlats / p.totalFlats;
+    final progress = p.portfolioCollectionProgress;
 
     return Container(
       decoration: AppTheme.heroDecoration(radius: AppTheme.radiusLg),
@@ -239,14 +246,10 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(99),
-            child: LinearProgressIndicator(
-              value: occupancyRatio,
-              minHeight: 5,
-              backgroundColor: Colors.white.withValues(alpha: 0.16),
-              color: const Color(0xFF6EE7B7),
-            ),
+          RentCollectionProgressBar(
+            progress: progress,
+            scopeLabel: 'Rent Collection · Completed Months',
+            onDark: true,
           ),
           const SizedBox(height: 10),
           LayoutBuilder(
@@ -402,27 +405,29 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           if (flats.isNotEmpty) ...[
             const SizedBox(height: 10),
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: flats.length,
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: R.gridCols(context),
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
-                childAspectRatio: 1,
+            LayoutBuilder(
+              builder: (_, constraints) => GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: flats.length,
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: R.flatGridCols(constraints.maxWidth),
+                  mainAxisSpacing: 8,
+                  crossAxisSpacing: 8,
+                  childAspectRatio: 1,
+                ),
+                itemBuilder: (ctx, i) {
+                  final f = flats[i];
+                  final dues = _leaseDuesForFlat(p, f);
+                  return _flatBox(
+                    context,
+                    p,
+                    f,
+                    pendingRent: dues.pendingRent,
+                    advanceAmount: dues.advanceAmount,
+                  );
+                },
               ),
-              itemBuilder: (ctx, i) {
-                final f = flats[i];
-                final dues = _leaseDuesForFlat(p, f);
-                return _flatBox(
-                  context,
-                  p,
-                  f,
-                  pendingRent: dues.pendingRent,
-                  advanceAmount: dues.advanceAmount,
-                );
-              },
             ),
           ] else ...[
             const SizedBox(height: 10),
@@ -670,21 +675,14 @@ class _HomeScreenState extends State<HomeScreen> {
         ? (pendingRent > 0 ? AppTheme.danger : AppTheme.occupied)
         : AppTheme.vacant;
 
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => DraggableScrollableSheet(
-        initialChildSize: isOccupied ? 0.74 : 0.5,
-        minChildSize: 0.35,
-        maxChildSize: 0.92,
-        expand: false,
-        builder: (_, scrollCtrl) => SafeArea(
-          top: false,
-          child: ListView(
-            controller: scrollCtrl,
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            children: [
-              AppTheme.sheetHandle(),
+    Widget buildSheetBody(ScrollController? scrollCtrl) => SafeArea(
+      top: false,
+      child: ListView(
+        controller: scrollCtrl,
+        shrinkWrap: scrollCtrl == null,
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+        children: [
+          if (scrollCtrl != null) AppTheme.sheetHandle(),
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -835,7 +833,6 @@ class _HomeScreenState extends State<HomeScreen> {
                               leaseId: activeLease.id,
                               tenantName: tenant?.name,
                               flatNo: flat.flatNumber,
-                              amount: flat.monthlyRent,
                             ),
                           ),
                         );
@@ -942,9 +939,27 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ],
           ),
+        );
+
+    if (!R.isTablet(context)) {
+      showModalBottomSheet(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => DraggableScrollableSheet(
+          initialChildSize: isOccupied ? 0.74 : 0.5,
+          minChildSize: 0.35,
+          maxChildSize: 0.92,
+          expand: false,
+          builder: (_, scrollCtrl) => buildSheetBody(scrollCtrl),
         ),
-      ),
-    );
+      );
+    } else {
+      R.showAdaptiveSheetOrDialog(
+        context,
+        maxDialogWidth: 520,
+        builder: (_) => buildSheetBody(null),
+      );
+    }
   }
 
   double? _pendingForLease(AppProvider p, Tenant t, Lease lease) {

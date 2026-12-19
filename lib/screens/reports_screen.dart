@@ -37,33 +37,25 @@ class _ReportsScreenState extends State<ReportsScreen> {
   String _statusFilter = 'all';
   final _searchCtrl = TextEditingController();
   List<Map<String, dynamic>> _reportData = [];
-  bool _loading = false;
+  bool _loading = true;
+  bool _hasComputedOnce = false;
   bool _showVacant = false;
   int _lastDataVersion = -1;
-  bool _initialLoadDone = false;
+  int _reportGeneration = 0;
   String? _exportingLabel;
   Timer? _searchDebounce;
-
-  int _lastPaymentsLength = 0;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) setState(() => _buildingId = null);
-      _lastPaymentsLength = context.read<AppProvider>().payments.length;
-      _loadReport().then((_) { if (mounted) _initialLoadDone = true; });
-    });
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
     final p = context.read<AppProvider>();
-    final currentLength = p.payments.length;
-    if (_initialLoadDone && currentLength != _lastPaymentsLength) {
-      _lastPaymentsLength = currentLength;
-      _loadReport();
+    _lastDataVersion = p.writeVersion;
+    if (!p.loading || p.flats.isNotEmpty) {
+      // Compute synchronously when AppProvider already has data in memory so
+      // switching to the Reports tab never flashes a skeleton or empty state.
+      _computeReport(p, notify: false);
+    } else {
+      _loading = true;
     }
   }
 
@@ -74,9 +66,27 @@ class _ReportsScreenState extends State<ReportsScreen> {
     super.dispose();
   }
 
-  Future<void> _loadReport() async {
+  Future<void> _loadReport({bool showLoadingIfEmpty = false}) async {
     if (!mounted) return;
     final p = context.read<AppProvider>();
+    if (p.loading && p.flats.isEmpty) {
+      if (!_loading) setState(() => _loading = true);
+      return;
+    }
+    final gen = ++_reportGeneration;
+    if (showLoadingIfEmpty && _reportData.isEmpty && !_loading) {
+      setState(() => _loading = true);
+    }
+    if (!mounted || gen != _reportGeneration) return;
+    _computeReport(p, notify: true);
+  }
+
+  void _computeReport(AppProvider p, {required bool notify}) {
+    final gen = ++_reportGeneration;
+    if (p.loading && p.flats.isEmpty) {
+      if (notify && mounted) setState(() => _loading = true);
+      return;
+    }
     var buildingFlats = p.flats;
     if (_buildingId != null) buildingFlats = buildingFlats.where((f) => f.buildingId == _buildingId).toList();
     final month = _month;
@@ -193,7 +203,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
         'leaseId': leaseForMonth?.id,
       });
     }
-    if (mounted) setState(() { _reportData = rows; _loading = false; });
+    if (gen != _reportGeneration) return;
+    if (notify) {
+      if (mounted) {
+        setState(() {
+          _reportData = rows;
+          _loading = false;
+          _hasComputedOnce = true;
+        });
+      }
+    } else {
+      _reportData = rows;
+      _loading = false;
+      _hasComputedOnce = true;
+    }
   }
 
   String _buildingName(AppProvider p) {
@@ -399,12 +422,23 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Widget build(BuildContext context) {
     final p = context.watch<AppProvider>();
     final currentVersion = p.writeVersion;
-    if (currentVersion != _lastDataVersion && !_loading && _initialLoadDone) {
+    if (currentVersion != _lastDataVersion) {
       _lastDataVersion = currentVersion;
-      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _loadReport(); });
-    } else if (currentVersion != _lastDataVersion) {
-      _lastDataVersion = currentVersion;
+      if (!p.loading || p.flats.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _loadReport();
+        });
+      }
+    } else if (!p.loading && !_hasComputedOnce) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadReport();
+      });
     }
+
+    final isInitialLoading =
+        (p.loading && p.flats.isEmpty) || (_loading && !_hasComputedOnce);
+    final isInitialError =
+        !isInitialLoading && p.error != null && p.flats.isEmpty && _reportData.isEmpty;
 
     return Scaffold(
       appBar: AppBar(
@@ -412,7 +446,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         actions: [
           if (_reportData.isNotEmpty)
             PopupMenuButton<String>(
-              enabled: _exportingLabel == null,
+              enabled: _exportingLabel == null && !isInitialLoading && !p.loading,
               icon: _exportingLabel != null
                   ? const SizedBox(
                       width: 18,
@@ -501,12 +535,17 @@ class _ReportsScreenState extends State<ReportsScreen> {
               child: InlineLoadingPill(message: _exportingLabel!),
             ),
           ),
-        if (_loading && _reportData.isNotEmpty)
+        if ((_loading || p.refreshing) && _reportData.isNotEmpty)
           const BrandedProgressBar(height: 2),
         const Divider(height: 1),
         Expanded(
-          child: _loading && _reportData.isEmpty
-                  ? const ReportsSkeleton()
+          child: isInitialLoading
+              ? const ReportsSkeleton()
+              : isInitialError
+                  ? ScreenErrorState(
+                      message: p.error!,
+                      onRetry: () => p.loadAll(),
+                    )
                   : _reportData.isEmpty
                       ? const Center(
                           child: Column(
@@ -535,21 +574,27 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                 ),
                               );
                             }
+                            final minTableWidth =
+                                (constraints.maxWidth - 32).clamp(720.0, 1600.0);
                             return RefreshIndicator(
                               onRefresh: _loadReport,
                               child: SingleChildScrollView(
                                 padding: const EdgeInsets.all(16),
-                                child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(minWidth: 720),
-                                    child: ReportDataTable(
-                                      reportData: _reportData,
-                                      month: _month,
-                                      year: _year,
-                                      onViewFlat: _viewFlat,
-                                      onViewPayments: _viewPayments,
-                                      onShareReceipt: (r) => _shareReceipt(r),
+                                child: Container(
+                                  decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(minWidth: minTableWidth),
+                                      child: ReportDataTable(
+                                        reportData: _reportData,
+                                        month: _month,
+                                        year: _year,
+                                        onViewFlat: _viewFlat,
+                                        onViewPayments: _viewPayments,
+                                        onShareReceipt: (r) => _shareReceipt(r),
+                                      ),
                                     ),
                                   ),
                                 ),

@@ -102,6 +102,7 @@ class _AddEditBuildingScreenState extends State<AddEditBuildingScreen> {
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
           child: R.constrain(
             context,
+            maxWidth: R.formMaxWidth(context),
             child: Form(
               key: _form,
               child: Column(

@@ -65,54 +65,45 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppTheme.surface,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: R.isTablet(context) ? 450 : R.maxWidth(context),
+    final isDesktopSplit = R.sw(context) >= 900;
+
+    final heroPanel = ClipRRect(
+      borderRadius: BorderRadius.circular(AppTheme.radiusXl),
+      child: Stack(
+        children: [
+          Container(
+            width: double.infinity,
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  AppTheme.primaryDark,
+                  AppTheme.primaryMid,
+                  AppTheme.primary,
+                ],
               ),
-              child: AutofillGroup(
-                child: Form(
-                  key: _form,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(AppTheme.radiusXl),
-                        child: Stack(
-                          children: [
-                            Container(
-                              width: double.infinity,
-                              decoration: const BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                  colors: [
-                                    AppTheme.primaryDark,
-                                    AppTheme.primaryMid,
-                                    AppTheme.primary,
-                                  ],
-                                ),
-                              ),
-                              padding: const EdgeInsets.fromLTRB(24, 24, 24, 26),
-                              child: Column(
-                                children: [
-                                  const BrandLogo(
-                                    variant: BrandLogoVariant.dark,
-                                    onDark: true,
-                                    width: 132,
-                                    height: 132,
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    'Manage properties, tenants and rent in one place',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
+            ),
+            padding: EdgeInsets.fromLTRB(
+              24,
+              isDesktopSplit ? 44 : 24,
+              24,
+              isDesktopSplit ? 44 : 26,
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                BrandLogo(
+                  variant: BrandLogoVariant.dark,
+                  onDark: true,
+                  width: isDesktopSplit ? 160 : 132,
+                  height: isDesktopSplit ? 160 : 132,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Manage properties, tenants and rent in one place',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
                                       fontSize: 13.5,
                                       color: AppTheme.lavender.withValues(alpha: 0.92),
                                     ),
@@ -148,16 +139,16 @@ class _LoginScreenState extends State<LoginScreen> {
                                 ),
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Container(
-                        decoration: AppTheme.cardDecoration(radius: AppTheme.radiusXl),
-                        padding: const EdgeInsets.fromLTRB(22, 24, 22, 22),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
+        ],
+      ),
+    );
+
+    final formPanel = Container(
+      decoration: AppTheme.cardDecoration(radius: AppTheme.radiusXl),
+      padding: const EdgeInsets.fromLTRB(22, 24, 22, 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
                             const Text(
                               'Welcome Back',
                               style: TextStyle(
@@ -319,9 +310,41 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           ],
                         ),
-                      ),
-                    ],
-                  ),
+    );
+
+    return Scaffold(
+      backgroundColor: AppTheme.surface,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: isDesktopSplit
+                    ? 880
+                    : (R.isTablet(context) ? 450 : R.maxWidth(context)),
+              ),
+              child: AutofillGroup(
+                child: Form(
+                  key: _form,
+                  child: isDesktopSplit
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(flex: 5, child: heroPanel),
+                            const SizedBox(width: 24),
+                            Expanded(flex: 6, child: formPanel),
+                          ],
+                        )
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            heroPanel,
+                            const SizedBox(height: 16),
+                            formPanel,
+                          ],
+                        ),
                 ),
               ),
             ),

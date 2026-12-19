@@ -6,6 +6,7 @@ import '../responsive.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../widgets/account_menu_button.dart';
+import '../widgets/app_fab.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/screen_skeletons.dart';
 import 'collect_rent_screen.dart';
@@ -179,9 +180,9 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
     final statusInfo = _statusInfo(payment);
     final period = _formatPeriod(payment.month, payment.year);
 
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
+    R.showAdaptiveSheetOrDialog<void>(
+      context,
+      maxDialogWidth: 520,
       builder: (sheetCtx) => SafeArea(
         top: false,
         child: Padding(
@@ -191,7 +192,7 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                AppTheme.sheetHandle(),
+                if (!R.isTablet(context)) AppTheme.sheetHandle(),
                 Row(
                   children: [
                     AppTheme.iconBadge(
@@ -577,7 +578,12 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                               : ListView.builder(
                                   keyboardDismissBehavior:
                                       ScrollViewKeyboardDismissBehavior.onDrag,
-                                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 96),
+                                  padding: EdgeInsets.fromLTRB(
+                                    16,
+                                    10,
+                                    16,
+                                    104 + MediaQuery.paddingOf(context).bottom,
+                                  ),
                                   itemCount: filtered.length,
                                   itemBuilder: (_, i) {
                                     final payment = filtered[i];
@@ -762,14 +768,14 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                     ),
                   ),
                 ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: AppFab(
         heroTag: 'payments_collect_fab',
         onPressed: () => Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => const CollectRentScreen()),
         ),
-        icon: const Icon(Icons.add),
-        label: const Text('Collect Rent'),
+        icon: Icons.add_rounded,
+        label: 'Collect Rent',
       ),
     );
   }

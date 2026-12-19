@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../app_config.dart';
 import '../providers/app_provider.dart';
 import '../providers/auth_provider.dart';
+import '../responsive.dart';
 import '../screens/users_screen.dart';
 import '../theme.dart';
 import 'brand_logo.dart';
@@ -56,9 +57,9 @@ Future<void> showAccountSheet(
   final auth = context.read<AuthProvider>();
   final app = context.read<AppProvider>();
 
-  await showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
+  await R.showAdaptiveSheetOrDialog<void>(
+    context,
+    maxDialogWidth: 460,
     builder: (sheetCtx) => SafeArea(
       top: false,
       child: Padding(
@@ -68,7 +69,7 @@ Future<void> showAccountSheet(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              AppTheme.sheetHandle(),
+              if (!R.isTablet(context)) AppTheme.sheetHandle(),
               const Padding(
                 padding: EdgeInsets.only(bottom: 12),
                 child: BrandLogo(

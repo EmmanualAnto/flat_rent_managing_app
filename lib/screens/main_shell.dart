@@ -6,6 +6,7 @@ import '../responsive.dart';
 import '../theme.dart';
 import '../widgets/account_menu_button.dart';
 import '../widgets/app_loading.dart';
+import '../widgets/brand_logo.dart';
 import 'home_screen.dart';
 import 'payments_screen.dart';
 import 'properties_screen.dart';
@@ -23,6 +24,7 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _index = 0;
   bool _retryingSync = false;
+  bool? _sidebarCollapsedOverride;
 
   // Tabs are created only the first time they are opened, so startup does not
   // build every screen before the first frame.
@@ -47,6 +49,7 @@ class _MainShellState extends State<MainShell> {
       if (mounted) setState(() => _retryingSync = false);
     }
   }
+
   Widget _buildPage(int i, bool isAdmin) {
     return _pageCache.putIfAbsent(i, () {
       switch (i) {
@@ -71,11 +74,15 @@ class _MainShellState extends State<MainShell> {
     final p = context.watch<AppProvider>();
     final auth = context.watch<AuthProvider>();
     final isAdmin = auth.isAdmin;
-    final useRail = R.isWide(context);
+    final width = R.sw(context);
+    final useDesktopSidebar = width >= 1024;
+    final useRail = width >= 600 && width < 1024;
+    final sidebarExpanded = useDesktopSidebar &&
+        !(_sidebarCollapsedOverride ?? (width < 1200));
 
     // Keep mobile NavigationBar focused on the 5 core workflows; admins can
-    // open Users from the Account sheet on mobile or directly in the wide rail.
-    final tabCount = (useRail && isAdmin) ? 6 : 5;
+    // open Users from the Account sheet on mobile or directly in tablet/desktop nav.
+    final tabCount = ((useRail || useDesktopSidebar) && isAdmin) ? 6 : 5;
     final activeIndex = _index >= tabCount ? 0 : _index;
 
     final pages = List<Widget>.generate(tabCount, (i) {
@@ -106,7 +113,10 @@ class _MainShellState extends State<MainShell> {
                       onTap: _retryingSync ? null : () => _retrySync(p),
                       child: Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -120,7 +130,11 @@ class _MainShellState extends State<MainShell> {
                                 ),
                               )
                             else
-                              const Icon(Icons.cloud_off, size: 18, color: Colors.white),
+                              const Icon(
+                                Icons.cloud_off,
+                                size: 18,
+                                color: Colors.white,
+                              ),
                             const SizedBox(width: 8),
                             Flexible(
                               child: Text(
@@ -148,11 +162,18 @@ class _MainShellState extends State<MainShell> {
                       onTap: () => showChangePasswordDialog(context),
                       child: Container(
                         width: double.infinity,
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
                         child: const Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(Icons.key_outlined, size: 18, color: AppTheme.lavender),
+                            Icon(
+                              Icons.key_outlined,
+                              size: 18,
+                              color: AppTheme.lavender,
+                            ),
                             SizedBox(width: 8),
                             Flexible(
                               child: Text(
@@ -178,6 +199,31 @@ class _MainShellState extends State<MainShell> {
       ],
     );
 
+    if (useDesktopSidebar) {
+      return Scaffold(
+        body: Row(
+          children: [
+            _DesktopSidebar(
+              expanded: sidebarExpanded,
+              selectedIndex: activeIndex,
+              isAdmin: isAdmin,
+              displayName: auth.displayName,
+              roleLabel: auth.isAdmin ? 'Admin' : 'Staff',
+              onSelect: (i) {
+                if (i != activeIndex) setState(() => _index = i);
+              },
+              onToggleExpand: () => setState(() {
+                _sidebarCollapsedOverride = sidebarExpanded;
+              }),
+              onOpenAccount: () => showAccountSheet(context),
+            ),
+            const VerticalDivider(width: 1),
+            Expanded(child: mainContent),
+          ],
+        ),
+      );
+    }
+
     if (useRail) {
       return Scaffold(
         body: Row(
@@ -185,20 +231,21 @@ class _MainShellState extends State<MainShell> {
             NavigationRail(
               selectedIndex: activeIndex,
               labelType: NavigationRailLabelType.all,
-              leading: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                child: Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [AppTheme.primaryDark, AppTheme.primary],
-                    ),
-                    borderRadius: BorderRadius.circular(12),
+              leading: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: BrandLogo(
+                  variant: BrandLogoVariant.symbolLight,
+                  width: 34,
+                  height: 34,
+                ),
+              ),
+              trailing: const Expanded(
+                child: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Padding(
+                    padding: EdgeInsets.only(bottom: 14),
+                    child: AccountMenuButton(),
                   ),
-                  child: const Icon(Icons.apartment, color: Colors.white, size: 22),
                 ),
               ),
               onDestinationSelected: (i) {
@@ -283,6 +330,260 @@ class _MainShellState extends State<MainShell> {
               icon: Icon(Icons.bar_chart_outlined),
               selectedIcon: Icon(Icons.bar_chart),
               label: 'Reports',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopSidebar extends StatelessWidget {
+  final bool expanded;
+  final int selectedIndex;
+  final bool isAdmin;
+  final String displayName;
+  final String roleLabel;
+  final ValueChanged<int> onSelect;
+  final VoidCallback onToggleExpand;
+  final VoidCallback onOpenAccount;
+
+  const _DesktopSidebar({
+    required this.expanded,
+    required this.selectedIndex,
+    required this.isAdmin,
+    required this.displayName,
+    required this.roleLabel,
+    required this.onSelect,
+    required this.onToggleExpand,
+    required this.onOpenAccount,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final items = <({IconData icon, IconData activeIcon, String label})>[
+      (icon: Icons.dashboard_outlined, activeIcon: Icons.dashboard, label: 'Home'),
+      (icon: Icons.business_outlined, activeIcon: Icons.business, label: 'Properties'),
+      (icon: Icons.people_outline, activeIcon: Icons.people, label: 'Tenants'),
+      (icon: Icons.payments_outlined, activeIcon: Icons.payments, label: 'Payments'),
+      (icon: Icons.bar_chart_outlined, activeIcon: Icons.bar_chart, label: 'Reports'),
+      if (isAdmin)
+        (
+          icon: Icons.manage_accounts_outlined,
+          activeIcon: Icons.manage_accounts,
+          label: 'Users',
+        ),
+    ];
+
+    final initial =
+        displayName.trim().isNotEmpty ? displayName.trim()[0].toUpperCase() : 'U';
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
+      width: expanded ? 232 : 76,
+      color: AppTheme.cardBg,
+      child: SafeArea(
+        right: false,
+        child: Column(
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                expanded ? 16 : 12,
+                16,
+                expanded ? 10 : 12,
+                12,
+              ),
+              child: Row(
+                mainAxisAlignment: expanded
+                    ? MainAxisAlignment.spaceBetween
+                    : MainAxisAlignment.center,
+                children: [
+                  if (expanded)
+                    const Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: BrandLogo(
+                          variant: BrandLogoVariant.horizontal,
+                          height: 30,
+                        ),
+                      ),
+                    )
+                  else
+                    const BrandLogo(
+                      variant: BrandLogoVariant.symbolLight,
+                      width: 32,
+                      height: 32,
+                    ),
+                  if (expanded)
+                    IconButton(
+                      tooltip: 'Collapse sidebar',
+                      onPressed: onToggleExpand,
+                      icon: const Icon(
+                        Icons.chevron_left_rounded,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (!expanded)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: IconButton(
+                  tooltip: 'Expand sidebar',
+                  onPressed: onToggleExpand,
+                  icon: const Icon(
+                    Icons.chevron_right_rounded,
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+              ),
+            const Divider(height: 1),
+            const SizedBox(height: 10),
+            Expanded(
+              child: ListView.builder(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                itemCount: items.length,
+                itemBuilder: (_, i) {
+                  final item = items[i];
+                  final selected = i == selectedIndex;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Tooltip(
+                      message: expanded ? '' : item.label,
+                      child: Material(
+                        color: selected ? AppTheme.lavender : Colors.transparent,
+                        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                          onTap: () => onSelect(i),
+                          child: Container(
+                            height: 48,
+                            padding: EdgeInsets.symmetric(
+                              horizontal: expanded ? 14 : 0,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: expanded
+                                  ? MainAxisAlignment.start
+                                  : MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  selected ? item.activeIcon : item.icon,
+                                  size: 21,
+                                  color: selected
+                                      ? AppTheme.primary
+                                      : AppTheme.textSecondary,
+                                ),
+                                if (expanded) ...[
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Text(
+                                      item.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: selected
+                                            ? FontWeight.w700
+                                            : FontWeight.w600,
+                                        color: selected
+                                            ? AppTheme.primaryDark
+                                            : AppTheme.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Tooltip(
+                message: expanded ? 'Account' : '$displayName ($roleLabel)',
+                child: Material(
+                  color: AppTheme.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                    onTap: onOpenAccount,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: expanded ? 10 : 8,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: expanded
+                            ? MainAxisAlignment.start
+                            : MainAxisAlignment.center,
+                        children: [
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: const BoxDecoration(
+                              color: AppTheme.primary,
+                              shape: BoxShape.circle,
+                            ),
+                            child: Center(
+                              child: Text(
+                                initial,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (expanded) ...[
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    displayName.isNotEmpty ? displayName : 'User',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    roleLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: AppTheme.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Icon(
+                              Icons.unfold_more_rounded,
+                              size: 18,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ],
         ),

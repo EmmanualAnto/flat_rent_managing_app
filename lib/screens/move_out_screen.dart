@@ -4,6 +4,7 @@ import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
+import '../widgets/app_loading.dart';
 import '../widgets/loading_button.dart';
 
 class MoveOutScreen extends StatefulWidget {
@@ -108,8 +109,16 @@ class _MoveOutScreenState extends State<MoveOutScreen> {
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
           child: R.constrain(
             context,
+            maxWidth: R.formMaxWidth(context),
             child: Column(
               children: [
+                if (p.loading && p.flats.isEmpty) ...[
+                  const Align(
+                    alignment: Alignment.centerLeft,
+                    child: InlineLoadingPill(message: 'Loading occupied flats...'),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Container(
                   margin: const EdgeInsets.only(bottom: 14),
                   decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),

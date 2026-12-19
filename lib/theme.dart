@@ -73,6 +73,17 @@ class AppTheme {
           brightness: Brightness.light,
         ),
         scaffoldBackgroundColor: surface,
+        scrollbarTheme: ScrollbarThemeData(
+          thumbVisibility: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.hovered) ||
+                states.contains(WidgetState.dragged),
+          ),
+          thickness: const WidgetStatePropertyAll(6),
+          radius: const Radius.circular(99),
+          thumbColor: WidgetStatePropertyAll(
+            primaryDark.withValues(alpha: 0.25),
+          ),
+        ),
         pageTransitionsTheme: const PageTransitionsTheme(
           builders: {
             TargetPlatform.android: CupertinoPageTransitionsBuilder(),
@@ -172,17 +183,20 @@ class AppTheme {
             ),
           ),
         ),
-        floatingActionButtonTheme: FloatingActionButtonThemeData(
-          elevation: 3,
-          highlightElevation: 5,
+        floatingActionButtonTheme: const FloatingActionButtonThemeData(
+          elevation: 2,
+          hoverElevation: 4,
+          focusElevation: 4,
+          highlightElevation: 1,
           backgroundColor: primary,
           foregroundColor: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(radiusLg),
-          ),
-          extendedTextStyle: const TextStyle(
+          shape: StadiumBorder(),
+          extendedPadding: EdgeInsets.symmetric(horizontal: 18),
+          extendedIconLabelSpacing: 8,
+          extendedSizeConstraints: BoxConstraints(minHeight: 48, maxHeight: 48),
+          extendedTextStyle: TextStyle(
             fontFamily: fontFamily,
-            fontSize: 14,
+            fontSize: 13.5,
             fontWeight: FontWeight.w700,
             letterSpacing: -0.1,
           ),

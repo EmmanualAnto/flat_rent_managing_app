@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
 import '../widgets/account_menu_button.dart';
+import '../widgets/app_fab.dart';
 import '../widgets/app_loading.dart';
+import '../widgets/rent_collection_progress.dart';
 import '../widgets/screen_skeletons.dart';
 import 'add_edit_building_screen.dart';
 import 'building_details_screen.dart';
@@ -43,66 +46,37 @@ class PropertiesScreen extends StatelessWidget {
                   onRefresh: () => p.loadAll(),
                   child: R.constrain(
                     context,
-                    child: ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-                      itemCount: p.buildings.length + 1,
-                      itemBuilder: (_, idx) {
-                        if (idx == 0) {
+                    child: LayoutBuilder(
+                      builder: (_, constraints) {
+                        final cols = R.cardGridCols(constraints.maxWidth);
+                        final spacing = 12.0;
+                        final cardWidth = cols == 1
+                            ? constraints.maxWidth - 32
+                            : (constraints.maxWidth - 32 - (spacing * (cols - 1))) / cols;
+
+                        Widget buildBuildingCard(Building b) {
+                          final flats = p.getFlatsByBuilding(b.id!);
+                          final occupied =
+                              flats.where((f) => f.status == 'occupied').length;
+                          final vacant = flats.length - occupied;
+                          final totalPotential =
+                              flats.fold<double>(0, (s, f) => s + f.monthlyRent);
+                          final progress = p.buildingCollectionProgress(b.id!);
+                          final location = [b.address, b.area]
+                              .where((e) => e.isNotEmpty)
+                              .join(' · ');
+
                           return Container(
-                            margin: const EdgeInsets.only(bottom: 14),
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                            decoration: BoxDecoration(
-                              color: AppTheme.lavender.withValues(alpha: 0.72),
-                              borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                              border: const Border.fromBorderSide(
-                                BorderSide(color: AppTheme.lavenderBorder),
-                              ),
-                            ),
-                            child: Wrap(
-                              spacing: 14,
-                              runSpacing: 6,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                _portfolioMetric(
-                                  Icons.business_outlined,
-                                  '${p.totalBuildings} ${p.totalBuildings == 1 ? 'Building' : 'Buildings'}',
-                                  AppTheme.primaryDark,
-                                ),
-                                _portfolioMetric(
-                                  Icons.meeting_room_outlined,
-                                  '${p.totalFlats} Units',
-                                  AppTheme.primary,
-                                ),
-                                _portfolioMetric(
-                                  Icons.check_circle_outline,
-                                  '${p.vacantFlats} Available',
-                                  AppTheme.vacant,
-                                ),
-                              ],
-                            ),
-                          );
-                        }
-
-                        final b = p.buildings[idx - 1];
-                        final flats = p.getFlatsByBuilding(b.id!);
-                        final occupied =
-                            flats.where((f) => f.status == 'occupied').length;
-                        final vacant = flats.length - occupied;
-                        final totalPotential =
-                            flats.fold<double>(0, (s, f) => s + f.monthlyRent);
-                        final ratio = flats.isEmpty ? 0.0 : occupied / flats.length;
-                        final location = [b.address, b.area]
-                            .where((e) => e.isNotEmpty)
-                            .join(' · ');
-
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 12),
-                          decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(AppTheme.radiusLg),
-                            onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
+                            width: cardWidth,
+                            margin: cols == 1
+                                ? const EdgeInsets.only(bottom: 12)
+                                : EdgeInsets.zero,
+                            decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
                                 builder: (_) => BuildingDetailsScreen(building: b),
                               ),
                             ),
@@ -192,16 +166,12 @@ class PropertiesScreen extends StatelessWidget {
                                           ),
                                         ],
                                         const SizedBox(height: 10),
-                                        ClipRRect(
-                                          borderRadius: BorderRadius.circular(99),
-                                          child: LinearProgressIndicator(
-                                            value: ratio,
-                                            minHeight: 5,
-                                            backgroundColor: AppTheme.surfaceSubtle,
-                                            color: occupied == flats.length && flats.isNotEmpty
-                                                ? AppTheme.primary
-                                                : AppTheme.vacant,
-                                          ),
+                                        RentCollectionProgressBar(
+                                          progress: progress,
+                                          scopeLabel: 'Rent Collection',
+                                          onDark: false,
+                                          showBreakdown: false,
+                                          barHeight: 6,
                                         ),
                                         const SizedBox(height: 9),
                                         Wrap(
@@ -233,18 +203,72 @@ class PropertiesScreen extends StatelessWidget {
                             ),
                           ),
                         );
+                        }
+
+                        return ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: EdgeInsets.fromLTRB(
+                            16,
+                            12,
+                            16,
+                            104 + MediaQuery.paddingOf(context).bottom,
+                          ),
+                          children: [
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 14),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                              decoration: BoxDecoration(
+                                color: AppTheme.lavender.withValues(alpha: 0.72),
+                                borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                                border: const Border.fromBorderSide(
+                                  BorderSide(color: AppTheme.lavenderBorder),
+                                ),
+                              ),
+                              child: Wrap(
+                                spacing: 14,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  _portfolioMetric(
+                                    Icons.business_outlined,
+                                    '${p.totalBuildings} ${p.totalBuildings == 1 ? 'Building' : 'Buildings'}',
+                                    AppTheme.primaryDark,
+                                  ),
+                                  _portfolioMetric(
+                                    Icons.meeting_room_outlined,
+                                    '${p.totalFlats} Units',
+                                    AppTheme.primary,
+                                  ),
+                                  _portfolioMetric(
+                                    Icons.check_circle_outline,
+                                    '${p.vacantFlats} Available',
+                                    AppTheme.vacant,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (cols == 1)
+                              ...p.buildings.map(buildBuildingCard)
+                            else
+                              Wrap(
+                                spacing: spacing,
+                                runSpacing: spacing,
+                                children: p.buildings.map(buildBuildingCard).toList(),
+                              ),
+                          ],
+                        );
                       },
                     ),
                   ),
                 ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: AppFab(
         heroTag: 'add_building_fab',
         onPressed: () => Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => const AddEditBuildingScreen()),
         ),
-        icon: const Icon(Icons.add),
-        label: const Text('Add Building'),
+        icon: Icons.add_rounded,
+        label: 'Add Building',
       ),
     );
   }
