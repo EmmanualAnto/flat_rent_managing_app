@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
+import '../services/whatsapp_helper.dart';
 import '../theme.dart';
+import '../utils/date_formatters.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/document_attachments.dart';
 import '../widgets/loading_button.dart';
@@ -129,10 +131,17 @@ class _MoveInScreenState extends State<MoveInScreen> {
 
   @override
   void dispose() {
-    _nameCtrl.dispose(); _phoneCtrl.dispose(); _phone2Ctrl.dispose(); _ksebCtrl.dispose();
-    _addrCtrl.dispose(); _idProofCtrl.dispose();
-    _leaseStartCtrl.dispose(); _leaseEndCtrl.dispose(); _advanceMonthsCtrl.dispose();
-    _depositCtrl.dispose(); _rentCtrl.dispose();
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _phone2Ctrl.dispose();
+    _ksebCtrl.dispose();
+    _addrCtrl.dispose();
+    _idProofCtrl.dispose();
+    _leaseStartCtrl.dispose();
+    _leaseEndCtrl.dispose();
+    _advanceMonthsCtrl.dispose();
+    _depositCtrl.dispose();
+    _rentCtrl.dispose();
     super.dispose();
   }
 
@@ -158,27 +167,30 @@ class _MoveInScreenState extends State<MoveInScreen> {
   }
 
   Future<void> _pickDate(TextEditingController ctrl) async {
+    final initial = DateFormatters.tryParseDate(ctrl.text) ?? DateTime.now();
     final d = await showDatePicker(
       context: context,
-      initialDate: DateTime.now(),
+      initialDate: initial,
       firstDate: DateTime(2020),
       lastDate: DateTime(2035),
     );
     if (d != null) {
-      ctrl.text = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+      ctrl.text = DateFormatters.formatDate(d);
     }
   }
 
   void _next() {
     if (_step == 0) {
       if (_flatId == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Select a flat')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Select a flat')));
         return;
       }
       final flat = context.read<AppProvider>().getFlat(_flatId!);
-      if (flat != null && flat.monthlyRent > 0 && _rentCtrl.text.trim().isEmpty) {
+      if (flat != null &&
+          flat.monthlyRent > 0 &&
+          _rentCtrl.text.trim().isEmpty) {
         _rentCtrl.text = flat.monthlyRent.toStringAsFixed(0);
       }
       setState(() => _step = 1);
@@ -190,20 +202,65 @@ class _MoveInScreenState extends State<MoveInScreen> {
   Future<void> _save() async {
     if (_saving) return;
     if (_flatId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Select a flat')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Select a flat')));
       return;
     }
     if (_nameCtrl.text.trim().isEmpty || _phoneCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Name and Phone required')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Name and Phone required')));
       return;
+    }
+    final phoneNorm = WhatsAppHelper.normalizePhone(_phoneCtrl.text.trim());
+    if (!phoneNorm.isValid || phoneNorm.displayNumber == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            phoneNorm.errorMessage ??
+                'Enter a valid 10-digit Indian (+91) mobile number',
+          ),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+      return;
+    }
+    String normalizedPhone2 = '';
+    if (_phone2Ctrl.text.trim().isNotEmpty) {
+      final phone2Norm = WhatsAppHelper.normalizePhone(_phone2Ctrl.text.trim());
+      if (!phone2Norm.isValid || phone2Norm.displayNumber == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              phone2Norm.errorMessage ??
+                  'Enter a valid 10-digit Indian (+91) alternate mobile number',
+            ),
+            backgroundColor: AppTheme.danger,
+          ),
+        );
+        return;
+      }
+      normalizedPhone2 = phone2Norm.displayNumber!;
     }
     if (_leaseStartCtrl.text.isEmpty || _leaseEndCtrl.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lease dates required')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Lease dates required')));
       return;
     }
-    final startDate = DateTime.tryParse(_leaseStartCtrl.text.trim());
-    final endDate = DateTime.tryParse(_leaseEndCtrl.text.trim());
-    if (startDate != null && endDate != null && endDate.isBefore(startDate)) {
+    final startDate = DateFormatters.tryParseDate(_leaseStartCtrl.text.trim());
+    final endDate = DateFormatters.tryParseDate(_leaseEndCtrl.text.trim());
+    if (startDate == null || endDate == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Enter valid lease start and end dates'),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+      return;
+    }
+    if (endDate.isBefore(startDate)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Lease end date cannot be before start date'),
@@ -214,25 +271,39 @@ class _MoveInScreenState extends State<MoveInScreen> {
     }
     final p = context.read<AppProvider>();
     final existingFlat = p.getFlat(_flatId!);
-    final existingBld = existingFlat != null ? p.getBuilding(existingFlat.buildingId) : null;
-    final rent = double.tryParse(_rentCtrl.text.trim()) ?? existingFlat?.monthlyRent ?? 0;
+    final existingBld = existingFlat != null
+        ? p.getBuilding(existingFlat.buildingId)
+        : null;
+    final rent =
+        double.tryParse(_rentCtrl.text.trim()) ??
+        existingFlat?.monthlyRent ??
+        0;
     if (rent <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter a valid monthly rent'), backgroundColor: AppTheme.danger),
+        const SnackBar(
+          content: Text('Enter a valid monthly rent'),
+          backgroundColor: AppTheme.danger,
+        ),
       );
       return;
     }
     final advanceMonths = int.tryParse(_advanceMonthsCtrl.text.trim()) ?? 0;
     if (advanceMonths < 0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Advance months cannot be negative'), backgroundColor: AppTheme.danger),
+        const SnackBar(
+          content: Text('Advance months cannot be negative'),
+          backgroundColor: AppTheme.danger,
+        ),
       );
       return;
     }
     final securityDeposit = double.tryParse(_depositCtrl.text.trim()) ?? 0;
     if (securityDeposit < 0) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Security deposit cannot be negative'), backgroundColor: AppTheme.danger),
+        const SnackBar(
+          content: Text('Security deposit cannot be negative'),
+          backgroundColor: AppTheme.danger,
+        ),
       );
       return;
     }
@@ -240,8 +311,8 @@ class _MoveInScreenState extends State<MoveInScreen> {
     try {
       final tenant = Tenant(
         name: _nameCtrl.text.trim(),
-        phone: _phoneCtrl.text.trim(),
-        phone2: _phone2Ctrl.text.trim(),
+        phone: phoneNorm.displayNumber!,
+        phone2: normalizedPhone2,
         ksebNo: _ksebCtrl.text.trim(),
         address: _addrCtrl.text.trim(),
         idProof: _idProofCtrl.text.trim(),
@@ -253,8 +324,8 @@ class _MoveInScreenState extends State<MoveInScreen> {
       final lease = Lease(
         tenantId: created.id ?? 0,
         flatId: _flatId!,
-        leaseStart: _leaseStartCtrl.text.trim(),
-        leaseEnd: _leaseEndCtrl.text.trim(),
+        leaseStart: DateFormatters.toStorageDate(_leaseStartCtrl.text.trim()),
+        leaseEnd: DateFormatters.toStorageDate(_leaseEndCtrl.text.trim()),
         monthlyRent: rent,
         advanceMonths: advanceMonths,
         securityDeposit: securityDeposit,
@@ -266,15 +337,18 @@ class _MoveInScreenState extends State<MoveInScreen> {
       );
       await p.createLease(lease);
       if (existingFlat != null) {
-        await p.updateFlat(Flat(
-          id: _flatId,
-          buildingId: existingFlat.buildingId,
-          flatNumber: existingFlat.flatNumber,
-          floor: existingFlat.floor,
-          monthlyRent: rent,
-          status: 'occupied',
-          buildingName: existingBld?.buildingName ?? existingFlat.buildingName,
-        ));
+        await p.updateFlat(
+          Flat(
+            id: _flatId,
+            buildingId: existingFlat.buildingId,
+            flatNumber: existingFlat.flatNumber,
+            floor: existingFlat.floor,
+            monthlyRent: rent,
+            status: 'occupied',
+            buildingName:
+                existingBld?.buildingName ?? existingFlat.buildingName,
+          ),
+        );
       }
       if (!mounted) return;
       Navigator.pop(context, true);
@@ -306,18 +380,30 @@ class _MoveInScreenState extends State<MoveInScreen> {
     final lower = name.toLowerCase().trim();
     if (_amenityIcons.containsKey(lower)) return _amenityIcons[lower]!;
     for (final entry in _amenityIcons.entries) {
-      if (lower.contains(entry.key) || entry.key.contains(lower)) return entry.value;
+      if (lower.contains(entry.key) || entry.key.contains(lower))
+        return entry.value;
     }
     return Icons.category;
   }
 
   Color _getAmenityColor(String name) {
     final lower = name.toLowerCase().trim();
-    if (lower.contains('fan') || lower.contains('ac') || lower.contains('air')) return AppTheme.info;
-    if (lower.contains('light') || lower.contains('lamp')) return AppTheme.warning;
-    if (lower.contains('bed') || lower.contains('mattress') || lower.contains('pillow')) return AppTheme.primary;
-    if (lower.contains('fridge') || lower.contains('refrigerator') || lower.contains('kitchen')) return AppTheme.success;
-    if (lower.contains('security') || lower.contains('lock') || lower.contains('guard')) return AppTheme.danger;
+    if (lower.contains('fan') || lower.contains('ac') || lower.contains('air'))
+      return AppTheme.info;
+    if (lower.contains('light') || lower.contains('lamp'))
+      return AppTheme.warning;
+    if (lower.contains('bed') ||
+        lower.contains('mattress') ||
+        lower.contains('pillow'))
+      return AppTheme.primary;
+    if (lower.contains('fridge') ||
+        lower.contains('refrigerator') ||
+        lower.contains('kitchen'))
+      return AppTheme.success;
+    if (lower.contains('security') ||
+        lower.contains('lock') ||
+        lower.contains('guard'))
+      return AppTheme.danger;
     return AppTheme.primary;
   }
 
@@ -325,10 +411,13 @@ class _MoveInScreenState extends State<MoveInScreen> {
   Widget build(BuildContext context) {
     final p = context.watch<AppProvider>();
     final vacantFlats = p.flats.where((f) => f.status == 'vacant').toList();
-    if (_buildingId != null) vacantFlats.retainWhere((f) => f.buildingId == _buildingId);
+    if (_buildingId != null)
+      vacantFlats.retainWhere((f) => f.buildingId == _buildingId);
 
     return Scaffold(
-      appBar: AppBar(title: Text(_step == 0 ? 'Move In — Select Flat' : 'Move In — Details')),
+      appBar: AppBar(
+        title: Text(_step == 0 ? 'Move In — Select Flat' : 'Move In — Details'),
+      ),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
@@ -435,13 +524,27 @@ class _MoveInScreenState extends State<MoveInScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          AppTheme.sectionHeader('Choose a Vacant Flat', icon: Icons.home_outlined),
+          AppTheme.sectionHeader(
+            'Choose a Vacant Flat',
+            icon: Icons.home_outlined,
+          ),
           DropdownButtonFormField<int>(
             initialValue: _buildingId,
             isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Building', prefixIcon: Icon(Icons.business)),
+            decoration: const InputDecoration(
+              labelText: 'Building',
+              prefixIcon: Icon(Icons.business),
+            ),
             items: p.buildings
-                .map((b) => DropdownMenuItem(value: b.id, child: Text(b.buildingName, overflow: TextOverflow.ellipsis)))
+                .map(
+                  (b) => DropdownMenuItem(
+                    value: b.id,
+                    child: Text(
+                      b.buildingName,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                )
                 .toList(),
             onChanged: (v) => setState(() {
               _buildingId = v;
@@ -452,15 +555,20 @@ class _MoveInScreenState extends State<MoveInScreen> {
           DropdownButtonFormField<int>(
             initialValue: _flatId,
             isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Vacant Flat *', prefixIcon: Icon(Icons.home)),
+            decoration: const InputDecoration(
+              labelText: 'Vacant Flat *',
+              prefixIcon: Icon(Icons.home),
+            ),
             items: vacantFlats
-                .map((f) => DropdownMenuItem(
-                      value: f.id,
-                      child: Text(
-                        '${f.flatNumber} — Floor ${f.floor} (₹${f.monthlyRent.toStringAsFixed(0)})',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ))
+                .map(
+                  (f) => DropdownMenuItem(
+                    value: f.id,
+                    child: Text(
+                      '${f.flatNumber} — Floor ${f.floor} (₹${f.monthlyRent.toStringAsFixed(0)})',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                )
                 .toList(),
             onChanged: (v) => setState(() => _flatId = v),
           ),
@@ -473,7 +581,9 @@ class _MoveInScreenState extends State<MoveInScreen> {
 
   Widget _buildStep2(AppProvider p) {
     final selectedFlat = _flatId != null ? p.getFlat(_flatId!) : null;
-    final selectedBuilding = selectedFlat != null ? p.getBuilding(selectedFlat.buildingId) : null;
+    final selectedBuilding = selectedFlat != null
+        ? p.getBuilding(selectedFlat.buildingId)
+        : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -485,7 +595,9 @@ class _MoveInScreenState extends State<MoveInScreen> {
             decoration: BoxDecoration(
               color: AppTheme.lavender,
               borderRadius: BorderRadius.circular(AppTheme.radiusLg),
-              border: Border.all(color: AppTheme.primary.withValues(alpha: 0.22)),
+              border: Border.all(
+                color: AppTheme.primary.withValues(alpha: 0.22),
+              ),
             ),
             child: Row(
               children: [
@@ -514,7 +626,10 @@ class _MoveInScreenState extends State<MoveInScreen> {
                       const SizedBox(height: 2),
                       Text(
                         '${selectedFlat.floor.isNotEmpty ? 'Floor ${selectedFlat.floor} · ' : ''}Listed rent ₹${selectedFlat.monthlyRent.toStringAsFixed(0)}/mo',
-                        style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.textSecondary,
+                        ),
                       ),
                     ],
                   ),
@@ -534,38 +649,60 @@ class _MoveInScreenState extends State<MoveInScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              AppTheme.sectionHeader('Tenant Information', icon: Icons.person_outline),
+              AppTheme.sectionHeader(
+                'Tenant Information',
+                icon: Icons.person_outline,
+              ),
               TextFormField(
                 controller: _nameCtrl,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Tenant Name *', prefixIcon: Icon(Icons.person)),
+                decoration: const InputDecoration(
+                  labelText: 'Tenant Name *',
+                  prefixIcon: Icon(Icons.person),
+                ),
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _phoneCtrl,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Phone *', prefixIcon: Icon(Icons.phone)),
+                decoration: const InputDecoration(
+                  labelText: 'Mobile Number *',
+                  hintText: '9876501234',
+                  prefixText: '+91 ',
+                  prefixIcon: Icon(Icons.phone),
+                ),
                 keyboardType: TextInputType.phone,
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _phone2Ctrl,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Alternate Phone (optional)', prefixIcon: Icon(Icons.phone_android)),
+                decoration: const InputDecoration(
+                  labelText: 'Alternate Mobile (optional)',
+                  hintText: '9876501234',
+                  prefixText: '+91 ',
+                  prefixIcon: Icon(Icons.phone_android),
+                ),
                 keyboardType: TextInputType.phone,
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _ksebCtrl,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'KSEB Consumer No (optional)', prefixIcon: Icon(Icons.bolt)),
+                decoration: const InputDecoration(
+                  labelText: 'KSEB Consumer No (optional)',
+                  prefixIcon: Icon(Icons.bolt),
+                ),
                 keyboardType: TextInputType.number,
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _addrCtrl,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Address (optional)', prefixIcon: Icon(Icons.location_on)),
+                decoration: const InputDecoration(
+                  labelText: 'Address (optional)',
+                  prefixIcon: Icon(Icons.location_on),
+                ),
               ),
               const SizedBox(height: 12),
               TextFormField(
@@ -586,7 +723,8 @@ class _MoveInScreenState extends State<MoveInScreen> {
           child: DocumentsEditor(
             documents: _documents,
             onChanged: (docs) => setState(() => _documents = docs),
-            emptyText: 'Attach ID proof, agreement or other documents (images/PDF)',
+            emptyText:
+                'Attach ID proof, agreement or other documents (images/PDF)',
           ),
         ),
         Container(
@@ -596,7 +734,10 @@ class _MoveInScreenState extends State<MoveInScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              AppTheme.sectionHeader('Lease & Rent Details', icon: Icons.assignment_outlined),
+              AppTheme.sectionHeader(
+                'Lease & Rent Details',
+                icon: Icons.assignment_outlined,
+              ),
               TextFormField(
                 controller: _leaseStartCtrl,
                 readOnly: true,
@@ -702,9 +843,15 @@ class _MoveInScreenState extends State<MoveInScreen> {
               children: [
                 Icon(Icons.chair_alt, size: 32, color: AppTheme.textSecondary),
                 SizedBox(height: 8),
-                Text('No amenities yet', style: TextStyle(color: AppTheme.textSecondary, fontSize: 13)),
+                Text(
+                  'No amenities yet',
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 13),
+                ),
                 SizedBox(height: 2),
-                Text('Tap "Add New" to create amenities', style: TextStyle(color: AppTheme.textSecondary, fontSize: 11)),
+                Text(
+                  'Tap "Add New" to create amenities',
+                  style: TextStyle(color: AppTheme.textSecondary, fontSize: 11),
+                ),
               ],
             ),
           )
@@ -712,7 +859,11 @@ class _MoveInScreenState extends State<MoveInScreen> {
           if (p.amenitiesCatalog.isNotEmpty) ...[
             const Text(
               'Available Amenities',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.textSecondary,
+              ),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -720,13 +871,17 @@ class _MoveInScreenState extends State<MoveInScreen> {
               runSpacing: 8,
               children: p.amenitiesCatalog.map((a) {
                 final name = a['name'] as String? ?? '';
-                final isSelected = _selectedAmenities.any((s) => s['name'] == name);
+                final isSelected = _selectedAmenities.any(
+                  (s) => s['name'] == name,
+                );
                 final color = _getAmenityColor(name);
                 return GestureDetector(
                   onTap: () {
                     setState(() {
                       if (isSelected) {
-                        _selectedAmenities.removeWhere((s) => s['name'] == name);
+                        _selectedAmenities.removeWhere(
+                          (s) => s['name'] == name,
+                        );
                       } else {
                         _selectedAmenities.add({'name': name, 'count': 1});
                       }
@@ -735,7 +890,10 @@ class _MoveInScreenState extends State<MoveInScreen> {
                   onLongPress: () => _showRemoveAmenityDialog(p, name),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
                     decoration: BoxDecoration(
                       color: isSelected ? AppTheme.lavender : AppTheme.cardBg,
                       borderRadius: BorderRadius.circular(10),
@@ -757,8 +915,12 @@ class _MoveInScreenState extends State<MoveInScreen> {
                           name,
                           style: TextStyle(
                             fontSize: 13,
-                            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                            color: isSelected ? AppTheme.primaryDark : AppTheme.textPrimary,
+                            fontWeight: isSelected
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: isSelected
+                                ? AppTheme.primaryDark
+                                : AppTheme.textPrimary,
                           ),
                         ),
                       ],
@@ -772,7 +934,11 @@ class _MoveInScreenState extends State<MoveInScreen> {
             const SizedBox(height: 16),
             const Text(
               'Selected Amenities',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.textSecondary),
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.textSecondary,
+              ),
             ),
             const SizedBox(height: 8),
             ..._selectedAmenities.map((a) {
@@ -781,7 +947,10 @@ class _MoveInScreenState extends State<MoveInScreen> {
               final color = _getAmenityColor(name);
               return Container(
                 margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
                 decoration: AppTheme.insetDecoration(radius: AppTheme.radiusMd),
                 child: Row(
                   children: [
@@ -813,18 +982,33 @@ class _MoveInScreenState extends State<MoveInScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
-                            icon: const Icon(Icons.remove, size: 17, color: AppTheme.primaryDark),
+                            icon: const Icon(
+                              Icons.remove,
+                              size: 17,
+                              color: AppTheme.primaryDark,
+                            ),
                             onPressed: () {
                               setState(() {
                                 if (count <= 1) {
-                                  _selectedAmenities.removeWhere((s) => s['name'] == name);
+                                  _selectedAmenities.removeWhere(
+                                    (s) => s['name'] == name,
+                                  );
                                 } else {
-                                  final idx = _selectedAmenities.indexWhere((s) => s['name'] == name);
-                                  if (idx != -1) _selectedAmenities[idx] = {'name': name, 'count': count - 1};
+                                  final idx = _selectedAmenities.indexWhere(
+                                    (s) => s['name'] == name,
+                                  );
+                                  if (idx != -1)
+                                    _selectedAmenities[idx] = {
+                                      'name': name,
+                                      'count': count - 1,
+                                    };
                                 }
                               });
                             },
-                            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                            constraints: const BoxConstraints(
+                              minWidth: 34,
+                              minHeight: 34,
+                            ),
                           ),
                           Text(
                             '$count',
@@ -835,14 +1019,27 @@ class _MoveInScreenState extends State<MoveInScreen> {
                             ),
                           ),
                           IconButton(
-                            icon: const Icon(Icons.add, size: 17, color: AppTheme.primaryDark),
+                            icon: const Icon(
+                              Icons.add,
+                              size: 17,
+                              color: AppTheme.primaryDark,
+                            ),
                             onPressed: () {
                               setState(() {
-                                final idx = _selectedAmenities.indexWhere((s) => s['name'] == name);
-                                if (idx != -1) _selectedAmenities[idx] = {'name': name, 'count': count + 1};
+                                final idx = _selectedAmenities.indexWhere(
+                                  (s) => s['name'] == name,
+                                );
+                                if (idx != -1)
+                                  _selectedAmenities[idx] = {
+                                    'name': name,
+                                    'count': count + 1,
+                                  };
                               });
                             },
-                            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                            constraints: const BoxConstraints(
+                              minWidth: 34,
+                              minHeight: 34,
+                            ),
                           ),
                         ],
                       ),
@@ -872,9 +1069,13 @@ class _MoveInScreenState extends State<MoveInScreen> {
             children: [
               TextFormField(
                 controller: ctrl,
-                decoration: const InputDecoration(labelText: 'Amenity Name *', hintText: 'e.g. Fan, AC, Bed'),
+                decoration: const InputDecoration(
+                  labelText: 'Amenity Name *',
+                  hintText: 'e.g. Fan, AC, Bed',
+                ),
                 textCapitalization: TextCapitalization.words,
-                validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
+                validator: (v) =>
+                    v == null || v.trim().isEmpty ? 'Required' : null,
               ),
               const SizedBox(height: 12),
               Container(
@@ -883,12 +1084,19 @@ class _MoveInScreenState extends State<MoveInScreen> {
                 decoration: AppTheme.insetDecoration(radius: AppTheme.radiusSm),
                 child: const Row(
                   children: [
-                    Icon(Icons.lightbulb_outline, size: 16, color: AppTheme.primary),
+                    Icon(
+                      Icons.lightbulb_outline,
+                      size: 16,
+                      color: AppTheme.primary,
+                    ),
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Tip: Common names get matching icons',
-                        style: TextStyle(fontSize: 11.5, color: AppTheme.textSecondary),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppTheme.textSecondary,
+                        ),
                       ),
                     ),
                   ],
@@ -898,22 +1106,34 @@ class _MoveInScreenState extends State<MoveInScreen> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
             onPressed: () {
               if (!formKey.currentState!.validate()) return;
               final name = ctrl.text.trim();
-              final exists = p.amenitiesCatalog.any((a) => (a['name'] as String?)?.toLowerCase() == name.toLowerCase());
+              final exists = p.amenitiesCatalog.any(
+                (a) =>
+                    (a['name'] as String?)?.toLowerCase() == name.toLowerCase(),
+              );
               if (exists) {
                 ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(content: Text('Amenity already exists'), backgroundColor: AppTheme.warning),
+                  const SnackBar(
+                    content: Text('Amenity already exists'),
+                    backgroundColor: AppTheme.warning,
+                  ),
                 );
                 return;
               }
               p.addAmenityToCatalog({'name': name, 'icon': name.toLowerCase()});
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('$name added to amenities'), backgroundColor: AppTheme.success),
+                SnackBar(
+                  content: Text('$name added to amenities'),
+                  backgroundColor: AppTheme.success,
+                ),
               );
             },
             child: const Text('Add'),
@@ -930,17 +1150,28 @@ class _MoveInScreenState extends State<MoveInScreen> {
         title: const Text('Remove Amenity'),
         content: Text('Remove "$name" from the amenities catalog?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
           ElevatedButton(
             onPressed: () {
               p.removeAmenityFromCatalog(name);
-              setState(() => _selectedAmenities.removeWhere((s) => s['name'] == name));
+              setState(
+                () => _selectedAmenities.removeWhere((s) => s['name'] == name),
+              );
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('$name removed from catalog'), backgroundColor: AppTheme.success),
+                SnackBar(
+                  content: Text('$name removed from catalog'),
+                  backgroundColor: AppTheme.success,
+                ),
               );
             },
-            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.danger, foregroundColor: Colors.white),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.danger,
+              foregroundColor: Colors.white,
+            ),
             child: const Text('Remove'),
           ),
         ],

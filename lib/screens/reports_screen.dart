@@ -1,26 +1,17 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:provider/provider.dart';
-import 'package:csv/csv.dart';
-import 'package:excel/excel.dart' hide Border;
-import 'package:path_provider/path_provider.dart';
-import 'package:printing/printing.dart';
-import 'package:pdf/pdf.dart';
-import 'package:pdf/widgets.dart' as pw;
-import 'package:share_plus/share_plus.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
-import '../services/whatsapp_helper.dart';
+import '../services/receipt_service.dart';
+import '../services/report_export_service.dart';
 import '../theme.dart';
 import '../responsive.dart';
+import '../utils/date_formatters.dart';
 import '../utils/rent_calculator.dart';
 import '../widgets/account_menu_button.dart';
 import '../widgets/app_loading.dart';
-import '../widgets/brand_logo.dart';
+import '../widgets/rent_receipt_widget.dart';
 import '../widgets/screen_skeletons.dart';
 
 class ReportsScreen extends StatefulWidget {
@@ -40,9 +31,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
   bool _loading = true;
   bool _hasComputedOnce = false;
   bool _showVacant = false;
+  final Set<String> _collapsedBuildings = <String>{};
   int _lastDataVersion = -1;
   int _reportGeneration = 0;
   String? _exportingLabel;
+  bool _sharingReceipt = false;
   Timer? _searchDebounce;
 
   @override
@@ -135,6 +128,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
       double allocatedAmount = 0;
       double outstanding = 0;
       double discountThisMonth = 0;
+      double netMonthRent = monthlyRent;
+      double advanceAmount = 0;
       final monthPayments = leasePayments.where((pmt) => pmt.month == month && pmt.year == year).toList();
       final paymentMethods = monthPayments.map((pmt) => pmt.paymentMethod).toSet().join(', ');
       final lastPaymentDate = monthPayments.isNotEmpty
@@ -143,6 +138,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
       String st;
       if (tenantName == null || leaseForMonth == null) {
         st = 'vacant';
+        netMonthRent = 0;
       } else {
         final sp = leaseForMonth.leaseStart.split('-');
         final sy = sp.length >= 3 ? int.tryParse(sp[0]) ?? year : year;
@@ -169,7 +165,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         // Every payment counts as credit, including advance payments made
         // before the lease started or for future months. Discounts reduce the
         // net rent due for the month and are never counted as cash collected.
-        final netMonthRent = (monthlyRent - discountThisMonth).clamp(0.0, monthlyRent).toDouble();
+        netMonthRent = (monthlyRent - discountThisMonth).clamp(0.0, monthlyRent).toDouble();
         final creditBefore = totalPaid - rentDueBefore;
         allocatedAmount = creditBefore.clamp(0.0, netMonthRent).toDouble();
         outstanding = (netMonthRent - allocatedAmount).clamp(0.0, double.infinity).toDouble();
@@ -177,6 +173,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         final creditAfter = totalPaid - rentDue;
         if (creditAfter > 0.5) {
           st = 'advance_paid';
+          advanceAmount = creditAfter;
         } else if (creditAfter >= -0.5) {
           st = 'paid';
         } else if (allocatedAmount > 0.5) {
@@ -194,8 +191,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
         'status': st,
         'monthlyRent': monthlyRent,
         'discount': discountThisMonth,
+        'netRent': netMonthRent,
         'allocatedAmount': allocatedAmount,
         'outstanding': outstanding,
+        'advanceAmount': advanceAmount,
         'paymentMethod': paymentMethods.isNotEmpty ? paymentMethods : null,
         'paymentDate': lastPaymentDate,
         'leaseStart': leaseForMonth?.leaseStart,
@@ -225,14 +224,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
     return b.buildingName;
   }
 
-  int get _totalFlats => _reportData.length;
-  int get _occupiedFlats => _reportData.where((r) => r['tenantName'] != null).length;
-  int get _vacantFlats => _reportData.where((r) => r['tenantName'] == null).length;
-  int get _paidFlats => _reportData.where((r) => r['status'] == 'paid' || r['status'] == 'advance_paid').length;
-  int get _pendingFlats => _reportData.where((r) => r['status'] == 'pending').length;
-  int get _partialFlats => _reportData.where((r) => r['status'] == 'partial').length;
-  int get _advancePaidFlats => _reportData.where((r) => r['status'] == 'advance_paid').length;
-  double get _totalRentExpected => _reportData.fold<double>(0, (s, r) => s + ((r['monthlyRent'] as num?)?.toDouble() ?? 0));
+  double get _totalNetRentDue => _reportData
+      .where((r) => r['status'] != 'vacant')
+      .fold<double>(
+        0,
+        (s, r) =>
+            s +
+            ((r['netRent'] as num?)?.toDouble() ??
+                ((((r['monthlyRent'] as num?)?.toDouble() ?? 0) -
+                        ((r['discount'] as num?)?.toDouble() ?? 0))
+                    .clamp(0.0, double.infinity)
+                    .toDouble())),
+      );
   double get _totalCollected => _reportData.fold<double>(0, (s, r) => s + ((r['allocatedAmount'] as num?)?.toDouble() ?? 0));
   double get _totalOutstanding => _reportData.fold<double>(0, (s, r) => s + ((r['outstanding'] as num?)?.toDouble() ?? 0));
 
@@ -258,164 +261,538 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
-  List<List<String>> _csvRows() {
-    final rows = <List<String>>[
-      ['Building', 'Flat No', 'Tenant Name', 'Status', 'Monthly Rent', 'Discount', 'Allocated Paid', 'Outstanding', 'Method', 'Paid Date', 'Lease End Date']
-    ];
-    for (var r in _reportData) {
-      rows.add([
-        r['buildingName']?.toString() ?? '',
-        r['flatNumber']?.toString() ?? '',
-        r['tenantName']?.toString() ?? 'Vacant',
-        _statusLabel(r['status']?.toString() ?? 'pending'),
-        ((r['monthlyRent'] as num?)?.toDouble() ?? 0).toStringAsFixed(0),
-        ((r['discount'] as num?)?.toDouble() ?? 0).toStringAsFixed(0),
-        ((r['allocatedAmount'] as num?)?.toDouble() ?? 0).toStringAsFixed(0),
-        ((r['outstanding'] as num?)?.toDouble() ?? 0).toStringAsFixed(0),
-        r['paymentMethod']?.toString() ?? '-',
-        r['paymentDate']?.toString() ?? '-',
-        r['leaseEnd']?.toString() ?? '-',
-      ]);
-    }
-    return rows;
+  ReportExportPayload _buildExportPayload(AppProvider p) {
+    return ReportExportPayload(
+      month: _month,
+      year: _year,
+      periodLabel: '${_monthName(_month)} $_year',
+      buildingLabel: _buildingName(p),
+      statusFilterLabel:
+          _statusFilter == 'all' ? 'All' : _statusLabel(_statusFilter),
+      searchQuery: _searchCtrl.text.trim(),
+      includeVacant: _showVacant,
+      generatedAt: DateTime.now(),
+      rows: List<Map<String, dynamic>>.from(_reportData),
+    );
   }
 
-  Future<void> _exportPdf() async {
-    if (_exportingLabel != null) return;
-    setState(() => _exportingLabel = 'Exporting PDF...');
+  Future<void> _runExport({
+    required String loadingLabel,
+    required String formatName,
+    required Future<void> Function(ReportExportPayload payload) exporter,
+  }) async {
+    final p = context.read<AppProvider>();
+    if (_exportingLabel != null || _loading || !_hasComputedOnce || p.loading) {
+      return;
+    }
+    setState(() => _exportingLabel = loadingLabel);
     try {
-      final doc = pw.Document();
-      final name = _buildingName(context.read<AppProvider>());
-      final safeName = name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
-      pw.MemoryImage? logoImage;
-      try {
-        final logoBytes = await rootBundle.load(BrandAssets.receipt);
-        logoImage = pw.MemoryImage(logoBytes.buffer.asUint8List());
-      } catch (_) {}
-      doc.addPage(pw.MultiPage(
-        pageFormat: PdfPageFormat.a4.landscape,
-        build: (ctx) => [
-          pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: pw.CrossAxisAlignment.center,
-            children: [
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.start,
+      final payload = _buildExportPayload(p);
+      await exporter(payload);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$formatName report ready'),
+            backgroundColor: AppTheme.success,
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not export $formatName report'),
+            backgroundColor: AppTheme.danger,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingLabel = null);
+    }
+  }
+
+  Future<void> _exportPdf() => _runExport(
+        loadingLabel: 'Exporting PDF...',
+        formatName: 'PDF',
+        exporter: ReportExportService.exportPdf,
+      );
+
+  Future<void> _exportExcel() => _runExport(
+        loadingLabel: 'Exporting Excel...',
+        formatName: 'Excel',
+        exporter: ReportExportService.exportExcel,
+      );
+
+  Future<void> _exportCsv() => _runExport(
+        loadingLabel: 'Exporting CSV...',
+        formatName: 'CSV',
+        exporter: ReportExportService.exportCsv,
+      );
+
+  int get _activeFilterCount {
+    int c = 0;
+    if (_statusFilter != 'all') c++;
+    if (_showVacant) c++;
+    if (_searchCtrl.text.trim().isNotEmpty) c++;
+    return c;
+  }
+
+  void _resetFilters() {
+    _searchCtrl.clear();
+    setState(() {
+      _statusFilter = 'all';
+      _showVacant = false;
+      _collapsedBuildings.clear();
+    });
+    _loadReport();
+  }
+
+  Future<void> _showPeriodPicker() async {
+    int tempMonth = _month;
+    int tempYear = _year;
+    final years = List.generate(10, (i) => DateTime.now().year - 2 + i);
+    if (!years.contains(tempYear)) years.add(tempYear);
+    years.sort();
+
+    await R.showAdaptiveSheetOrDialog<void>(
+      context,
+      maxDialogWidth: 400,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDlg) => SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  pw.Text(
-                    'Monthly Report - $name ($_month/$_year)',
-                    style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
+                  if (!R.isTablet(context)) AppTheme.sheetHandle(),
+                  Text('Select Period', style: AppTheme.headingStyle(fontSize: 17)),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: DropdownButtonFormField<int>(
+                          initialValue: tempMonth,
+                          isExpanded: true,
+                          decoration: const InputDecoration(labelText: 'Month'),
+                          items: List.generate(12, (i) => i + 1)
+                              .map((m) => DropdownMenuItem(
+                                    value: m,
+                                    child: Text(_monthName(m)),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setDlg(() => tempMonth = v);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: DropdownButtonFormField<int>(
+                          initialValue: tempYear,
+                          isExpanded: true,
+                          decoration: const InputDecoration(labelText: 'Year'),
+                          items: years
+                              .map((y) => DropdownMenuItem(value: y, child: Text('$y')))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setDlg(() => tempYear = v);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  ElevatedButton(
+                    onPressed: () {
+                      setState(() {
+                        _month = tempMonth;
+                        _year = tempYear;
+                      });
+                      Navigator.pop(dCtx);
+                      _loadReport();
+                    },
+                    child: const Text('Apply Period'),
                   ),
                 ],
               ),
-              if (logoImage != null) pw.Image(logoImage, height: 32),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showFilterPanel() async {
+    String tempStatus = _statusFilter;
+    bool tempVacant = _showVacant;
+    final tempSearch = TextEditingController(text: _searchCtrl.text);
+
+    await R.showAdaptiveSheetOrDialog<void>(
+      context,
+      maxDialogWidth: 440,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDlg) {
+          final hasAny = tempStatus != 'all' ||
+              tempVacant ||
+              tempSearch.text.trim().isNotEmpty;
+          return SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!R.isTablet(context)) AppTheme.sheetHandle(),
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        Text(
+                          'Filter Report',
+                          style: AppTheme.headingStyle(fontSize: 17),
+                        ),
+                        if (hasAny)
+                          TextButton(
+                            onPressed: () {
+                              tempSearch.clear();
+                              setDlg(() {
+                                tempStatus = 'all';
+                                tempVacant = false;
+                              });
+                            },
+                            child: const Text('Reset Filters'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: tempSearch,
+                      decoration: InputDecoration(
+                        labelText: 'Search flat or tenant',
+                        prefixIcon: const Icon(Icons.search, size: 19),
+                        suffixIcon: tempSearch.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear, size: 17),
+                                onPressed: () => setDlg(() => tempSearch.clear()),
+                              )
+                            : null,
+                      ),
+                      onChanged: (_) => setDlg(() {}),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Status',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (final opt in const [
+                          ('all', 'All'),
+                          ('paid', 'Paid'),
+                          ('partial', 'Partial'),
+                          ('pending', 'Pending'),
+                          ('advance_paid', 'Advance Paid'),
+                        ])
+                          ChoiceChip(
+                            label: Text(opt.$2),
+                            selected: tempStatus == opt.$1,
+                            onSelected: (_) => setDlg(() => tempStatus = opt.$1),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        'Include Vacant Flats',
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                      ),
+                      value: tempVacant,
+                      onChanged: (v) => setDlg(() => tempVacant = v),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () {
+                              Navigator.pop(dCtx);
+                              _resetFilters();
+                            },
+                            child: const Text('Reset Filters'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: ElevatedButton(
+                            onPressed: () {
+                              _searchCtrl.text = tempSearch.text;
+                              setState(() {
+                                _statusFilter = tempStatus;
+                                _showVacant = tempVacant;
+                              });
+                              Navigator.pop(dCtx);
+                              _loadReport();
+                            },
+                            child: const Text('Apply'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    tempSearch.dispose();
+  }
+
+  String _monthName(int m) {
+    const names = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return names[m - 1];
+  }
+
+  Widget _buildCompactReportHeader(AppProvider p) {
+    final filterCount = _activeFilterCount;
+    final bName = _buildingName(p);
+    final periodText = '${_monthName(_month)} $_year';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          color: AppTheme.cardBg,
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+          child: Row(
+            children: [
+              // Compact Month / Year selector
+              Tooltip(
+                message: 'Change month & year',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  onTap: _showPeriodPicker,
+                  child: Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.inputFill,
+                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                      border: Border.all(color: AppTheme.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.event_outlined,
+                          size: 16,
+                          color: AppTheme.primaryDark,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          periodText,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.primaryDark,
+                          ),
+                        ),
+                        const Icon(
+                          Icons.arrow_drop_down,
+                          size: 16,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              // Compact Building selector
+              Expanded(
+                child: PopupMenuButton<int?>(
+                  tooltip: 'Select property',
+                  initialValue: _buildingId,
+                  onSelected: (v) {
+                    setState(() {
+                      _buildingId = v;
+                      _collapsedBuildings.clear();
+                    });
+                    _loadReport();
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem<int?>(
+                      value: null,
+                      child: Text('All Buildings'),
+                    ),
+                    for (final b in p.buildings)
+                      PopupMenuItem<int?>(
+                        value: b.id,
+                        child: Text(b.buildingName),
+                      ),
+                  ],
+                  child: Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: _buildingId != null
+                          ? AppTheme.lavender
+                          : AppTheme.inputFill,
+                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                      border: Border.all(
+                        color: _buildingId != null
+                            ? AppTheme.lavenderBorder
+                            : AppTheme.border,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.business_outlined,
+                          size: 16,
+                          color: AppTheme.primaryDark,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            bName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.primaryDark,
+                            ),
+                          ),
+                        ),
+                        const Icon(
+                          Icons.arrow_drop_down,
+                          size: 16,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              // Filter panel button with active count badge
+              Tooltip(
+                message: 'Filter report',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  onTap: _showFilterPanel,
+                  child: Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: filterCount > 0 ? AppTheme.lavender : AppTheme.inputFill,
+                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                      border: Border.all(
+                        color: filterCount > 0 ? AppTheme.primary : AppTheme.border,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.tune_rounded,
+                          size: 18,
+                          color: filterCount > 0
+                              ? AppTheme.primary
+                              : AppTheme.primaryDark,
+                        ),
+                        if (filterCount > 0) ...[
+                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.primary,
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Text(
+                              '$filterCount',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
-          pw.SizedBox(height: 10),
-          pw.Divider(),
-          pw.SizedBox(height: 8),
-          pw.TableHelper.fromTextArray(
-            headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9),
-            cellStyle: const pw.TextStyle(fontSize: 8),
-            data: _csvRows(),
+        ),
+        if (filterCount > 0)
+          Container(
+            color: AppTheme.cardBg,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            child: Row(
+              children: [
+                Text(
+                  [
+                    if (_statusFilter != 'all') _statusLabel(_statusFilter),
+                    if (_showVacant) 'Vacant included',
+                    if (_searchCtrl.text.trim().isNotEmpty)
+                      '"${_searchCtrl.text.trim()}"',
+                  ].join(' · '),
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: AppTheme.textSecondary,
+                  ),
+                ),
+                const Spacer(),
+                InkWell(
+                  onTap: _resetFilters,
+                  child: const Text(
+                    'Reset',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.primary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-          pw.SizedBox(height: 16),
-          pw.Paragraph(text: 'Summary: Total: $_totalFlats, Occupied: $_occupiedFlats, Vacant: $_vacantFlats'),
-          pw.Paragraph(text: 'Paid: $_paidFlats, Pending: $_pendingFlats, Partial: $_partialFlats, Advance Paid: $_advancePaidFlats'),
-          pw.Paragraph(text: 'Expected: Rs.${_totalRentExpected.toStringAsFixed(0)}, Collected: Rs.${_totalCollected.toStringAsFixed(0)}, Outstanding: Rs.${_totalOutstanding.toStringAsFixed(0)}'),
-        ],
-      ));
-      await Printing.sharePdf(bytes: await doc.save(), filename: 'monthly_report_${safeName}_$_month-$_year.pdf');
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not export PDF report'),
-            backgroundColor: AppTheme.danger,
+        if (_reportData.isNotEmpty)
+          SummaryBar(
+            netRentDue: _totalNetRentDue,
+            settledRent: _totalCollected,
+            outstandingRent: _totalOutstanding,
           ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _exportingLabel = null);
-    }
-  }
-
-  Future<void> _exportExcel() async {
-    if (_exportingLabel != null) return;
-    setState(() => _exportingLabel = 'Exporting Excel...');
-    try {
-      final excel = Excel.createExcel();
-      final sheet = excel['Report'];
-      if (excel.sheets.containsKey('Sheet1')) {
-        excel.delete('Sheet1');
-      }
-      final rows = _csvRows();
-      for (var data in rows) {
-        sheet.appendRow(data.map((s) => TextCellValue(s) as CellValue?).toList());
-      }
-      sheet.appendRow([TextCellValue('')]);
-      sheet.appendRow([
-        TextCellValue('Totals'),
-        TextCellValue('$_totalFlats flats ($_occupiedFlats occupied, $_vacantFlats vacant)'),
-        TextCellValue(''),
-        TextCellValue(''),
-        TextCellValue(_totalRentExpected.toStringAsFixed(0)),
-        TextCellValue(''),
-        TextCellValue(_totalCollected.toStringAsFixed(0)),
-        TextCellValue(_totalOutstanding.toStringAsFixed(0)),
-      ]);
-      final fileBytes = excel.save();
-      if (fileBytes == null) return;
-      final name = 'monthly_report_$_month-$_year.xlsx';
-      if (kIsWeb) {
-        await Share.shareXFiles([XFile.fromData(Uint8List.fromList(fileBytes), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', name: name)], text: 'Monthly Report');
-      } else {
-        final dir = await getTemporaryDirectory();
-        final file = File('${dir.path}/$name');
-        await file.writeAsBytes(fileBytes);
-        await Share.shareXFiles([XFile(file.path)], text: 'Monthly Report');
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not export Excel report'),
-            backgroundColor: AppTheme.danger,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _exportingLabel = null);
-    }
-  }
-
-  Future<void> _exportCsv() async {
-    if (_exportingLabel != null) return;
-    setState(() => _exportingLabel = 'Exporting CSV...');
-    try {
-      final rows = _csvRows();
-      final csv = const ListToCsvConverter().convert(rows);
-      final name = 'monthly_report_$_month-$_year.csv';
-      if (kIsWeb) {
-        await Share.shareXFiles([XFile.fromData(utf8.encode(csv), mimeType: 'text/csv', name: name)], text: 'Monthly Report');
-      } else {
-        final dir = await getTemporaryDirectory();
-        final file = File('${dir.path}/$name');
-        await file.writeAsString(csv);
-        await Share.shareXFiles([XFile(file.path)], text: 'Monthly Report');
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not export CSV report'),
-            backgroundColor: AppTheme.danger,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _exportingLabel = null);
-    }
+      ],
+    );
   }
 
   @override
@@ -446,7 +823,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
         actions: [
           if (_reportData.isNotEmpty)
             PopupMenuButton<String>(
-              enabled: _exportingLabel == null && !isInitialLoading && !p.loading,
+              enabled:
+                  _exportingLabel == null &&
+                  !isInitialLoading &&
+                  !_loading &&
+                  _hasComputedOnce &&
+                  !p.loading &&
+                  !p.refreshing,
               icon: _exportingLabel != null
                   ? const SizedBox(
                       width: 18,
@@ -479,54 +862,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
         ],
       ),
       body: R.constrain(context, child: Column(children: [
-        FiltersSection(
-          buildingId: _buildingId,
-          buildings: p.buildings,
-          month: _month,
-          year: _year,
-          statusFilter: _statusFilter,
-          searchCtrl: _searchCtrl,
-          showVacant: _showVacant,
-          onBuildingChanged: (v) {
-            setState(() => _buildingId = v);
-            _loadReport();
-          },
-          onMonthChanged: (v) {
-            setState(() => _month = v!);
-            _loadReport();
-          },
-          onYearChanged: (v) {
-            setState(() => _year = v!);
-            _loadReport();
-          },
-          onStatusChanged: (v) {
-            setState(() => _statusFilter = v!);
-            _loadReport();
-          },
-          onSearchChanged: () {
-            _searchDebounce?.cancel();
-            _searchDebounce = Timer(const Duration(milliseconds: 250), () {
-              if (mounted) _loadReport();
-            });
-          },
-          onShowVacantChanged: (v) {
-            setState(() => _showVacant = v);
-            _loadReport();
-          },
-        ),
-        if (_reportData.isNotEmpty)
-          SummaryBar(
-            totalFlats: _totalFlats,
-            occupiedFlats: _occupiedFlats,
-            vacantFlats: _vacantFlats,
-            paidFlats: _paidFlats,
-            pendingFlats: _pendingFlats,
-            partialFlats: _partialFlats,
-            advancePaidFlats: _advancePaidFlats,
-            totalRentExpected: _totalRentExpected,
-            totalCollected: _totalCollected,
-            totalOutstanding: _totalOutstanding,
-          ),
         if (_exportingLabel != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
@@ -537,7 +872,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
           ),
         if ((_loading || p.refreshing) && _reportData.isNotEmpty)
           const BrandedProgressBar(height: 2),
-        const Divider(height: 1),
         Expanded(
           child: isInitialLoading
               ? const ReportsSkeleton()
@@ -547,58 +881,40 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       onRetry: () => p.loadAll(),
                     )
                   : _reportData.isEmpty
-                      ? const Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.info_outline, size: 56, color: AppTheme.textSecondary),
-                              SizedBox(height: 12),
-                              Text(
-                                'No rent records found for selected month',
-                                style: TextStyle(fontSize: 15, color: AppTheme.textSecondary),
-                              ),
-                            ],
-                          ),
+                      ? ListView(
+                          children: [
+                            _buildCompactReportHeader(p),
+                            const SizedBox(height: 64),
+                            const Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.info_outline, size: 56, color: AppTheme.textSecondary),
+                                SizedBox(height: 12),
+                                Text(
+                                  'No rent records found for selected month',
+                                  style: TextStyle(fontSize: 15, color: AppTheme.textSecondary),
+                                ),
+                              ],
+                            ),
+                          ],
                         )
                       : LayoutBuilder(
                           builder: (ctx, constraints) {
-                            if (constraints.maxWidth < 600) {
-                              return RefreshIndicator(
-                                onRefresh: _loadReport,
-                                child: ListView.builder(
-                                  keyboardDismissBehavior:
-                                      ScrollViewKeyboardDismissBehavior.onDrag,
-                                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                                  itemCount: _reportData.length,
-                                  itemBuilder: (_, i) => _buildMobileReportCard(ctx, _reportData[i]),
-                                ),
+                            final header = _buildCompactReportHeader(p);
+                            final groups = _groupByBuilding();
+                            final isWide = constraints.maxWidth >= 700;
+                            if (!isWide) {
+                              return _buildCompactMobileStatement(
+                                ctx,
+                                header,
+                                groups,
                               );
                             }
-                            final minTableWidth =
-                                (constraints.maxWidth - 32).clamp(720.0, 1600.0);
-                            return RefreshIndicator(
-                              onRefresh: _loadReport,
-                              child: SingleChildScrollView(
-                                padding: const EdgeInsets.all(16),
-                                child: Container(
-                                  decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child: ConstrainedBox(
-                                      constraints: BoxConstraints(minWidth: minTableWidth),
-                                      child: ReportDataTable(
-                                        reportData: _reportData,
-                                        month: _month,
-                                        year: _year,
-                                        onViewFlat: _viewFlat,
-                                        onViewPayments: _viewPayments,
-                                        onShareReceipt: (r) => _shareReceipt(r),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
+                            return _buildDesktopStatement(
+                              ctx,
+                              header,
+                              groups,
+                              constraints.maxWidth,
                             );
                           },
                         ),
@@ -607,184 +923,486 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
-  Widget _buildMobileReportCard(BuildContext context, Map<String, dynamic> r) {
+  List<({String buildingName, List<Map<String, dynamic>> rows, double pending})>
+      _groupByBuilding() {
+    final map = <String, List<Map<String, dynamic>>>{};
+    for (final r in _reportData) {
+      final bName = (r['buildingName']?.toString().isNotEmpty == true)
+          ? r['buildingName'].toString()
+          : 'Other';
+      map.putIfAbsent(bName, () => []).add(r);
+    }
+    return map.entries.map((e) {
+      final pending = e.value.fold<double>(
+        0,
+        (s, r) => s + ((r['outstanding'] as num?)?.toDouble() ?? 0),
+      );
+      return (buildingName: e.key, rows: e.value, pending: pending);
+    }).toList();
+  }
+
+  Widget _buildCompactMobileStatement(
+    BuildContext context,
+    Widget header,
+    List<({String buildingName, List<Map<String, dynamic>> rows, double pending})>
+        groups,
+  ) {
+    final singleSelected = _buildingId != null || groups.length <= 1;
+    // Flatten header + building headers + rows into a lazy list so header
+    // scrolls away naturally and hundreds of flats render smoothly.
+    final items = <Object>[header, '__COL_HEADER__'];
+    for (final g in groups) {
+      if (!singleSelected) {
+        items.add(g);
+      }
+      final collapsed =
+          !singleSelected && _collapsedBuildings.contains(g.buildingName);
+      if (!collapsed) {
+        items.addAll(g.rows);
+      }
+    }
+
+    return RefreshIndicator(
+      onRefresh: _loadReport,
+      child: ListView.builder(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.only(bottom: 24),
+        itemCount: items.length,
+        itemBuilder: (ctx, i) {
+          final item = items[i];
+          if (item is Widget) return item;
+          if (item == '__COL_HEADER__') {
+            return Container(
+              color: AppTheme.surfaceSubtle,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: const Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Flat / Tenant',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                  ),
+                  SizedBox(
+                    width: 76,
+                    child: Text(
+                      'Settled',
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: 10),
+                  SizedBox(
+                    width: 82,
+                    child: Text(
+                      'Pending',
+                      textAlign: TextAlign.end,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          if (item is ({String buildingName, List<Map<String, dynamic>> rows, double pending})) {
+            final collapsed = _collapsedBuildings.contains(item.buildingName);
+            return InkWell(
+              onTap: () => setState(() {
+                if (collapsed) {
+                  _collapsedBuildings.remove(item.buildingName);
+                } else {
+                  _collapsedBuildings.add(item.buildingName);
+                }
+              }),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: const BoxDecoration(
+                  color: AppTheme.lavender,
+                  border: Border(
+                    top: BorderSide(color: AppTheme.lavenderBorder),
+                    bottom: BorderSide(color: AppTheme.lavenderBorder),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      collapsed
+                          ? Icons.keyboard_arrow_right_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: AppTheme.primaryDark,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        item.buildingName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.primaryDark,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${item.rows.length} ${item.rows.length == 1 ? 'flat' : 'flats'}',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      item.pending > 0
+                          ? 'Pending ₹${item.pending.toStringAsFixed(0)}'
+                          : 'Settled',
+                      style: AppTheme.moneyStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: item.pending > 0
+                            ? AppTheme.danger
+                            : AppTheme.success,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          final r = item as Map<String, dynamic>;
+          return _buildCompactStatementRow(ctx, r);
+        },
+      ),
+    );
+  }
+
+  Widget _buildCompactStatementRow(
+    BuildContext context,
+    Map<String, dynamic> r,
+  ) {
     final status = r['status'] as String? ?? 'pending';
     final sColor = _statusColor(status);
-    final bld = r['buildingName']?.toString() ?? '';
     final tenantName = r['tenantName']?.toString();
-    final rent = (r['monthlyRent'] as num?)?.toDouble() ?? 0;
     final paid = (r['allocatedAmount'] as num?)?.toDouble() ?? 0;
     final outstanding = (r['outstanding'] as num?)?.toDouble() ?? 0;
     final discount = (r['discount'] as num?)?.toDouble() ?? 0;
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppTheme.radiusLg),
-        onTap: () => _viewFlat(context, r),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+    return InkWell(
+      onTap: () => _viewFlat(context, r),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 52),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+        decoration: const BoxDecoration(
+          color: AppTheme.cardBg,
+          border: Border(bottom: BorderSide(color: AppTheme.border)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              margin: const EdgeInsets.only(right: 10),
+              decoration: BoxDecoration(
+                color: sColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Flat ${r['flatNumber'] ?? ''}${bld.isNotEmpty ? ' · $bld' : ''}',
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          r['flatNumber']?.toString() ?? '-',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 15,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w700,
                             color: AppTheme.textPrimary,
-                            letterSpacing: -0.2,
                           ),
                         ),
-                        const SizedBox(height: 2),
+                      ),
+                      if (discount > 0) ...[
+                        const SizedBox(width: 6),
                         Text(
-                          tenantName ?? 'Vacant',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: tenantName == null
-                                ? AppTheme.vacant
-                                : AppTheme.textSecondary,
-                            fontWeight: tenantName == null
-                                ? FontWeight.w600
-                                : FontWeight.normal,
+                          'Disc ₹${discount.toStringAsFixed(0)}',
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.info,
                           ),
                         ),
                       ],
+                    ],
+                  ),
+                  Text(
+                    tenantName ?? 'Vacant',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: tenantName == null
+                          ? AppTheme.vacant
+                          : AppTheme.textSecondary,
+                      fontWeight: tenantName == null
+                          ? FontWeight.w600
+                          : FontWeight.normal,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  AppTheme.statusChip(_statusLabel(status), sColor),
                 ],
               ),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: AppTheme.insetDecoration(radius: AppTheme.radiusMd),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _reportMetric('Rent', '₹${rent.toStringAsFixed(0)}'),
-                    ),
-                    Expanded(
-                      child: _reportMetric(
-                        'Paid',
-                        '₹${paid.toStringAsFixed(0)}',
-                        color: AppTheme.success,
-                      ),
-                    ),
-                    Expanded(
-                      child: _reportMetric(
-                        'Outstanding',
-                        '₹${outstanding.toStringAsFixed(0)}',
-                        color: outstanding > 0 ? AppTheme.danger : AppTheme.textPrimary,
-                      ),
-                    ),
-                  ],
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 76,
+              child: Text(
+                '₹${paid.toStringAsFixed(0)}',
+                textAlign: TextAlign.end,
+                style: AppTheme.moneyStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: paid > 0 ? AppTheme.success : AppTheme.textSecondary,
                 ),
               ),
-              if (discount > 0 || r['paymentMethod'] != null) ...[
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 4,
-                  children: [
-                    if (discount > 0)
-                      Text(
-                        'Discount ₹${discount.toStringAsFixed(0)}',
-                        style: const TextStyle(fontSize: 12, color: AppTheme.info),
-                      ),
-                    if (r['paymentMethod'] != null)
-                      Text(
-                        '${r['paymentMethod']}${r['paymentDate'] != null ? ' · ${r['paymentDate']}' : ''}',
-                        style: const TextStyle(fontSize: 12, color: AppTheme.textSecondary),
-                      ),
-                  ],
-                ),
-              ],
-              const SizedBox(height: 6),
-              Align(
-                alignment: Alignment.centerRight,
-                child: Wrap(
-                  alignment: WrapAlignment.end,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 4,
-                  runSpacing: 4,
-                  children: [
-                    TextButton.icon(
-                      onPressed: () => _viewFlat(context, r),
-                      icon: const Icon(Icons.visibility_outlined, size: 17),
-                      label: const Text('Details'),
-                    ),
-                    if (r['leaseId'] != null)
-                      TextButton.icon(
-                        onPressed: () => _viewPayments(context, r),
-                        icon: const Icon(Icons.history, size: 17),
-                        label: const Text('Payments'),
-                      ),
-                    if (status == 'paid' || status == 'advance_paid')
-                      IconButton(
-                        tooltip: 'Share Receipt',
-                        onPressed: () => _shareReceipt(r),
-                        icon: const Icon(Icons.share_outlined, size: 20, color: AppTheme.primary),
-                      ),
-                  ],
+            ),
+            const SizedBox(width: 10),
+            SizedBox(
+              width: 82,
+              child: Text(
+                '₹${outstanding.toStringAsFixed(0)}',
+                textAlign: TextAlign.end,
+                style: AppTheme.moneyStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: outstanding > 0 ? AppTheme.danger : AppTheme.textSecondary,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _reportMetric(String label, String value, {Color color = AppTheme.textPrimary}) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: const TextStyle(fontSize: 11, color: AppTheme.textSecondary)),
-        const SizedBox(height: 2),
-        Text(
-          value,
-          style: AppTheme.moneyStyle(fontSize: 14, color: color),
-        ),
-      ],
+  Widget _buildDesktopStatement(
+    BuildContext context,
+    Widget header,
+    List<({String buildingName, List<Map<String, dynamic>> rows, double pending})>
+        groups,
+    double availableWidth,
+  ) {
+    final singleSelected = _buildingId != null || groups.length <= 1;
+    final minTableWidth = (availableWidth - 32).clamp(760.0, 1600.0);
+
+    return RefreshIndicator(
+      onRefresh: _loadReport,
+      child: ListView.builder(
+        padding: const EdgeInsets.only(bottom: 24),
+        itemCount: groups.length + 1,
+        itemBuilder: (ctx, i) {
+          if (i == 0) return header;
+          final g = groups[i - 1];
+          final collapsed =
+              !singleSelected && _collapsedBuildings.contains(g.buildingName);
+          return Container(
+            margin: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!singleSelected)
+                  InkWell(
+                    onTap: () => setState(() {
+                      if (collapsed) {
+                        _collapsedBuildings.remove(g.buildingName);
+                      } else {
+                        _collapsedBuildings.add(g.buildingName);
+                      }
+                    }),
+                    child: Container(
+                      color: AppTheme.lavender,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            collapsed
+                                ? Icons.keyboard_arrow_right_rounded
+                                : Icons.keyboard_arrow_down_rounded,
+                            size: 20,
+                            color: AppTheme.primaryDark,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              g.buildingName,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.primaryDark,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${g.rows.length} ${g.rows.length == 1 ? 'flat' : 'flats'}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Text(
+                            g.pending > 0
+                                ? 'Pending ₹${g.pending.toStringAsFixed(0)}'
+                                : 'All Settled',
+                            style: AppTheme.moneyStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: g.pending > 0
+                                  ? AppTheme.danger
+                                  : AppTheme.success,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (!collapsed)
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minWidth: minTableWidth),
+                      child: ReportDataTable(
+                        reportData: g.rows,
+                        month: _month,
+                        year: _year,
+                        onViewFlat: _viewFlat,
+                        onViewPayments: _viewPayments,
+                        onShareReceipt: (r) => _shareReceipt(r),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
   void _viewFlat(BuildContext ctx, Map<String, dynamic> r) {
     final bld = r['buildingName']?.toString() ?? '';
+    final status = r['status']?.toString() ?? 'pending';
+    final monthlyRent = (r['monthlyRent'] as num?)?.toDouble() ?? 0;
+    final discount = (r['discount'] as num?)?.toDouble() ?? 0;
+    final netRent = (monthlyRent - discount).clamp(0, monthlyRent).toDouble();
+    final paid = (r['allocatedAmount'] as num?)?.toDouble() ?? 0;
+    final outstanding = (r['outstanding'] as num?)?.toDouble() ?? 0;
+
     showDialog(
-        context: ctx,
-        builder: (_) => AlertDialog(
-              title: Text('Flat ${r['flatNumber']}${bld.isNotEmpty ? ' · $bld' : ''}'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Tenant: ${r['tenantName'] ?? 'Vacant'}'),
-                  Text('Status: ${_statusLabel(r['status']?.toString() ?? 'pending')}'),
-                  Text('Rent: ₹${((r['monthlyRent'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)}'),
-                  if (((r['discount'] as num?)?.toDouble() ?? 0) > 0)
-                    Text('Discount: ₹${((r['discount'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)}'),
-                  Text('Paid (Allocated): ₹${((r['allocatedAmount'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)}'),
-                  Text('Outstanding: ₹${((r['outstanding'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)}'),
-                  if (r['paymentMethod'] != null) Text('Method: ${r['paymentMethod']}'),
-                  if (r['paymentDate'] != null) Text('Paid Date: ${r['paymentDate']}'),
-                  Text('Lease: ${r['leaseStart'] ?? '-'} → ${r['leaseEnd'] ?? '-'}'),
-                ],
+      context: ctx,
+      builder: (dCtx) => AlertDialog(
+        title: Text('Flat ${r['flatNumber']}${bld.isNotEmpty ? ' · $bld' : ''}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _dlgRow('Tenant', r['tenantName']?.toString() ?? 'Vacant'),
+              _dlgRow('Status', _statusLabel(status)),
+              const Divider(height: 16),
+              _dlgRow('Original Rent', '₹${monthlyRent.toStringAsFixed(0)}'),
+              if (discount > 0)
+                _dlgRow('Discount', '-₹${discount.toStringAsFixed(0)}'),
+              _dlgRow('Net Payable', '₹${netRent.toStringAsFixed(0)}'),
+              _dlgRow('Settled Amount', '₹${paid.toStringAsFixed(0)}'),
+              _dlgRow('Outstanding', '₹${outstanding.toStringAsFixed(0)}'),
+              if (r['paymentMethod'] != null)
+                _dlgRow('Method', r['paymentMethod'].toString()),
+              if (r['paymentDate'] != null)
+                _dlgRow('Paid Date', DateFormatters.formatDate(r['paymentDate'])),
+              if (r['leaseStart'] != null || r['leaseEnd'] != null)
+                _dlgRow('Lease', '${DateFormatters.formatDate(r['leaseStart'])} → ${DateFormatters.formatDate(r['leaseEnd'])}'),
+            ],
+          ),
+        ),
+        actions: [
+          if (r['leaseId'] != null)
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dCtx);
+                _viewPayments(ctx, r);
+              },
+              child: const Text('Payments'),
+            ),
+          if (status == 'paid' || status == 'advance_paid')
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dCtx);
+                _shareReceipt(r);
+              },
+              child: const Text('Share Receipt'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dCtx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dlgRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 5,
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+            ),
+          ),
+          Expanded(
+            flex: 6,
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.textPrimary,
               ),
-            ));
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   void _viewPayments(BuildContext ctx, Map<String, dynamic> r) {
@@ -806,7 +1424,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                             .map((pmt) => ListTile(
                                   dense: true,
                                   title: Text('₹${pmt.amountPaid.toStringAsFixed(0)} · ${pmt.month}/${pmt.year}'),
-                                  subtitle: Text('${pmt.paymentMethod} · ${pmt.paymentDate}'),
+                                  subtitle: Text('${pmt.paymentMethod} · ${DateFormatters.formatDate(pmt.paymentDate)}'),
                                   trailing: AppTheme.statusChip(
                                     pmt.settled ? 'Settled' : _statusLabel(pmt.status),
                                     pmt.settled ? AppTheme.success : _statusColor(pmt.status),
@@ -819,318 +1437,106 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Future<void> _shareReceipt(Map<String, dynamic> r) async {
-    final tenantName = r['tenantName']?.toString() ?? '';
-    final flatNumber = r['flatNumber']?.toString() ?? '';
-    final phone = r['tenantPhone']?.toString() ?? '';
-    final allocatedAmount = (r['allocatedAmount'] as num?)?.toDouble() ?? 0;
-    final monthlyRent = (r['monthlyRent'] as num?)?.toDouble() ?? 0;
-    final discount = (r['discount'] as num?)?.toDouble() ?? 0;
-    final buildingName = r['buildingName']?.toString();
-    final paymentMethod = r['paymentMethod']?.toString();
-    final paymentDate = r['paymentDate']?.toString() ?? DateTime.now().toIso8601String().split('T')[0];
-    if (phone.isNotEmpty) {
-      WhatsAppHelper.sendPaymentReceipt(
-        phone: phone,
-        tenantName: tenantName,
-        amountPaid: allocatedAmount,
-        monthYear: '$_month/$_year',
-        flatNumber: flatNumber,
-        buildingName: (buildingName != null && buildingName.isNotEmpty) ? buildingName : null,
-        paymentMethod: paymentMethod,
-        date: paymentDate,
-        balance: (monthlyRent - discount - allocatedAmount).clamp(0, double.infinity).toDouble(),
-        originalRent: monthlyRent,
-        discount: discount,
-        netPayable: (monthlyRent - discount).clamp(0, monthlyRent).toDouble(),
-      );
+    if (_sharingReceipt) return;
+    final p = context.read<AppProvider>();
+    final leaseId = r['leaseId'] as int?;
+    final leasePayments = leaseId != null
+        ? p.getPaymentsByLease(leaseId)
+        : const <RentPayment>[];
+    final data = ReceiptData.fromReportRow(
+      r,
+      month: _month,
+      year: _year,
+      leasePayments: leasePayments,
+    );
+    setState(() => _sharingReceipt = true);
+    try {
+      await ReceiptService.shareReceiptImage(context, data: data);
+    } finally {
+      if (mounted) setState(() => _sharingReceipt = false);
     }
   }
 }
 
-// --- Filter Section ---
-class FiltersSection extends StatelessWidget {
-  final int? buildingId;
-  final List<Building> buildings;
-  final int month;
-  final int year;
-  final String statusFilter;
-  final TextEditingController searchCtrl;
-  final bool showVacant;
-  final ValueChanged<int?> onBuildingChanged;
-  final ValueChanged<int?> onMonthChanged;
-  final ValueChanged<int?> onYearChanged;
-  final ValueChanged<String?> onStatusChanged;
-  final VoidCallback onSearchChanged;
-  final ValueChanged<bool> onShowVacantChanged;
-
-  const FiltersSection({
-    super.key,
-    this.buildingId,
-    required this.buildings,
-    required this.month,
-    required this.year,
-    required this.statusFilter,
-    required this.searchCtrl,
-    required this.showVacant,
-    required this.onBuildingChanged,
-    required this.onMonthChanged,
-    required this.onYearChanged,
-    required this.onStatusChanged,
-    required this.onSearchChanged,
-    required this.onShowVacantChanged,
-  });
-
-  String _monthName(int m) {
-    const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return names[m - 1];
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final buildingDropdown = DropdownButtonFormField<int?>(
-      initialValue: buildingId,
-      isExpanded: true,
-      decoration: const InputDecoration(
-        labelText: 'Property',
-        isDense: true,
-        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      ),
-      items: [
-        const DropdownMenuItem(
-          value: null,
-          child: Text('All Properties', overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13)),
-        ),
-        ...buildings.map(
-          (b) => DropdownMenuItem(
-            value: b.id,
-            child: Text(b.buildingName, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-          ),
-        ),
-      ],
-      onChanged: onBuildingChanged,
-    );
-
-    final monthDropdown = DropdownButtonFormField<int>(
-      initialValue: month,
-      isExpanded: true,
-      decoration: const InputDecoration(
-        labelText: 'Month',
-        isDense: true,
-        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      ),
-      items: List.generate(12, (i) => i + 1)
-          .map((m) => DropdownMenuItem(value: m, child: Text(_monthName(m), overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13))))
-          .toList(),
-      onChanged: onMonthChanged,
-    );
-
-    final yearDropdown = DropdownButtonFormField<int>(
-      initialValue: year,
-      isExpanded: true,
-      decoration: const InputDecoration(
-        labelText: 'Year',
-        isDense: true,
-        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      ),
-      items: List.generate(10, (i) => DateTime.now().year - 2 + i)
-          .map((y) => DropdownMenuItem(value: y, child: Text('$y', style: const TextStyle(fontSize: 13))))
-          .toList(),
-      onChanged: onYearChanged,
-    );
-
-    return Container(
-      decoration: const BoxDecoration(
-        color: AppTheme.cardBg,
-        border: Border(bottom: BorderSide(color: AppTheme.border)),
-      ),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final isNarrow = constraints.maxWidth < 460;
-          return Column(
-            children: [
-              if (isNarrow) ...[
-                buildingDropdown,
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(child: monthDropdown),
-                    const SizedBox(width: 8),
-                    Expanded(child: yearDropdown),
-                  ],
-                ),
-              ] else
-                Row(
-                  children: [
-                    Expanded(flex: 2, child: buildingDropdown),
-                    const SizedBox(width: 8),
-                    Expanded(child: monthDropdown),
-                    const SizedBox(width: 8),
-                    Expanded(child: yearDropdown),
-                  ],
-                ),
-              const SizedBox(height: 8),
-              if (isNarrow) ...[
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: statusFilter,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Status',
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'all', child: Text('All', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 'paid', child: Text('Paid', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 'pending', child: Text('Pending', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 'partial', child: Text('Partial', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 'advance_paid', child: Text('Advance Paid', style: TextStyle(fontSize: 13))),
-                        ],
-                        onChanged: onStatusChanged,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilterChip(
-                      label: const Text('Vacant', style: TextStyle(fontSize: 12)),
-                      selected: showVacant,
-                      onSelected: onShowVacantChanged,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: searchCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Search flat/tenant',
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    prefixIcon: Icon(Icons.search, size: 20),
-                  ),
-                  onChanged: (_) => onSearchChanged(),
-                ),
-              ] else
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        initialValue: statusFilter,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Status',
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                        ),
-                        items: const [
-                          DropdownMenuItem(value: 'all', child: Text('All', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 'paid', child: Text('Paid', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 'pending', child: Text('Pending', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 'partial', child: Text('Partial', style: TextStyle(fontSize: 13))),
-                          DropdownMenuItem(value: 'advance_paid', child: Text('Advance Paid', style: TextStyle(fontSize: 13))),
-                        ],
-                        onChanged: onStatusChanged,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextFormField(
-                        controller: searchCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Search flat/tenant',
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                          prefixIcon: Icon(Icons.search, size: 20),
-                        ),
-                        onChanged: (_) => onSearchChanged(),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilterChip(
-                      label: const Text('Vacant', style: TextStyle(fontSize: 12)),
-                      selected: showVacant,
-                      onSelected: onShowVacantChanged,
-                    ),
-                  ],
-                ),
-            ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-// Summary bar (auto-sizing so large system text scales never clip)
 class SummaryBar extends StatelessWidget {
-  final int totalFlats, occupiedFlats, vacantFlats, paidFlats, pendingFlats,
-      partialFlats, advancePaidFlats;
-  final double totalRentExpected, totalCollected, totalOutstanding;
+  final double netRentDue;
+  final double settledRent;
+  final double outstandingRent;
 
   const SummaryBar({
     super.key,
-    required this.totalFlats,
-    required this.occupiedFlats,
-    required this.vacantFlats,
-    required this.paidFlats,
-    required this.pendingFlats,
-    required this.partialFlats,
-    required this.advancePaidFlats,
-    required this.totalRentExpected,
-    required this.totalCollected,
-    required this.totalOutstanding,
+    required this.netRentDue,
+    required this.settledRent,
+    required this.outstandingRent,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
       color: AppTheme.cardBg,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            _miniCard('Expected', '₹${totalRentExpected.toStringAsFixed(0)}', AppTheme.primaryDark, isMoney: true),
-            _miniCard('Collected', '₹${totalCollected.toStringAsFixed(0)}', AppTheme.success, isMoney: true),
-            _miniCard('Outstanding', '₹${totalOutstanding.toStringAsFixed(0)}', AppTheme.danger, isMoney: true),
-            _miniCard('Total', '$totalFlats', AppTheme.primary),
-            _miniCard('Occupied', '$occupiedFlats', AppTheme.occupied),
-            _miniCard('Vacant', '$vacantFlats', AppTheme.vacant),
-            _miniCard('Paid', '$paidFlats', AppTheme.success),
-            _miniCard('Pending', '$pendingFlats', AppTheme.danger),
-            _miniCard('Partial', '$partialFlats', AppTheme.warning),
-            _miniCard('Advance', '$advancePaidFlats', AppTheme.info),
-          ],
-        ),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: _metric(
+              'Net Rent Due',
+              '₹${netRentDue.toStringAsFixed(0)}',
+              AppTheme.primaryDark,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _metric(
+              'Settled Rent',
+              '₹${settledRent.toStringAsFixed(0)}',
+              AppTheme.success,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: _metric(
+              'Outstanding',
+              '₹${outstandingRent.toStringAsFixed(0)}',
+              outstandingRent > 0 ? AppTheme.danger : AppTheme.textSecondary,
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _miniCard(String label, String value, Color color, {bool isMoney = false}) {
+  Widget _metric(String label, String value, Color color) {
     return Container(
-      margin: const EdgeInsets.only(right: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-      decoration: BoxDecoration(
-        color: color == AppTheme.primary
-            ? AppTheme.lavender
-            : color.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.22)),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: AppTheme.insetDecoration(
+        radius: AppTheme.radiusSm,
+        color: AppTheme.inputFill,
       ),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
-        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            value,
-            style: isMoney
-                ? AppTheme.moneyStyle(fontSize: 12, color: color)
-                : TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: color),
-          ),
-          Text(
             label,
-            style: TextStyle(fontSize: 10, color: color.withValues(alpha: 0.85)),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: AppTheme.moneyStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
+            ),
           ),
         ],
       ),
@@ -1138,7 +1544,7 @@ class SummaryBar extends StatelessWidget {
   }
 }
 
-// Report data table
+// Report data table (desktop & tablet financial statement)
 class ReportDataTable extends StatelessWidget {
   final List<Map<String, dynamic>> reportData;
   final int month;
@@ -1182,76 +1588,81 @@ class ReportDataTable extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DataTable(
-      headingRowColor:
-          WidgetStateProperty.all(AppTheme.lavender),
+      headingRowColor: WidgetStateProperty.all(AppTheme.surfaceSubtle),
+      headingRowHeight: 40,
+      dataRowMinHeight: 44,
+      dataRowMaxHeight: 52,
       columnSpacing: 16,
       columns: const [
-        DataColumn(
-            label: Text('Flat',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-        DataColumn(
-            label: Text('Building',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-        DataColumn(
-            label: Text('Tenant',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-        DataColumn(
-            label: Text('Status',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-        DataColumn(
-            label: Text('Rent',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-        DataColumn(
-            label: Text('Paid',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-        DataColumn(
-            label: Text('Outstanding',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
-        DataColumn(
-            label: Text('Actions',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12))),
+        DataColumn(label: Text('Flat', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
+        DataColumn(label: Text('Tenant', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
+        DataColumn(label: Text('Original Rent', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
+        DataColumn(label: Text('Discount', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
+        DataColumn(label: Text('Net Rent', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
+        DataColumn(label: Text('Settled', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
+        DataColumn(label: Text('Pending', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
+        DataColumn(label: Text('Status', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
+        DataColumn(label: Text('Actions', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
       ],
       rows: reportData.map((r) {
         final status = r['status'] as String? ?? 'pending';
         final sColor = _statusColor(status);
-        return DataRow(cells: [
-          DataCell(Text(r['flatNumber']?.toString() ?? '',
-              style:
-                  const TextStyle(fontWeight: FontWeight.w500, fontSize: 13))),
-          DataCell(Text(r['buildingName']?.toString() ?? '-',
-              style: const TextStyle(fontSize: 13))),
-          DataCell(Text(r['tenantName']?.toString() ?? 'Vacant',
+        final originalRent = (r['monthlyRent'] as num?)?.toDouble() ?? 0;
+        final discount = (r['discount'] as num?)?.toDouble() ?? 0;
+        final netRent = (originalRent - discount).clamp(0, originalRent).toDouble();
+        final settled = (r['allocatedAmount'] as num?)?.toDouble() ?? 0;
+        final pending = (r['outstanding'] as num?)?.toDouble() ?? 0;
+
+        return DataRow(
+          onSelectChanged: (_) => onViewFlat(context, r),
+          cells: [
+            DataCell(Text(
+              r['flatNumber']?.toString() ?? '',
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            )),
+            DataCell(Text(
+              r['tenantName']?.toString() ?? 'Vacant',
               style: TextStyle(
-                  fontSize: 13,
-                  color: r['tenantName'] == null
-                      ? AppTheme.textSecondary
-                      : AppTheme.textPrimary))),
-          DataCell(AppTheme.statusChip(_statusLabel(status), sColor)),
-          DataCell(Text(
-              '₹${((r['monthlyRent'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)}',
-              style: const TextStyle(fontSize: 13))),
-          DataCell(Text(
-              '₹${((r['allocatedAmount'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)}',
-              style: const TextStyle(fontSize: 13))),
-          DataCell(Text(
-              '₹${((r['outstanding'] as num?)?.toDouble() ?? 0).toStringAsFixed(0)}',
-              style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: ((r['outstanding'] as num?)?.toDouble() ?? 0) > 0
-                      ? AppTheme.danger
-                      : AppTheme.textPrimary))),
-          DataCell(Row(mainAxisSize: MainAxisSize.min, children: [
-            _actionIcon(Icons.visibility, 'View',
-                () => onViewFlat(context, r)),
-            if (r['leaseId'] != null)
-              _actionIcon(Icons.history, 'Payments',
-                  () => onViewPayments(context, r)),
-            if (status == 'paid' || status == 'advance_paid')
-              _actionIcon(Icons.share, 'Share Receipt',
-                  () => onShareReceipt(r)),
-          ])),
-        ]);
+                fontSize: 13,
+                color: r['tenantName'] == null
+                    ? AppTheme.vacant
+                    : AppTheme.textPrimary,
+              ),
+            )),
+            DataCell(Text('₹${originalRent.toStringAsFixed(0)}', style: AppTheme.moneyStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+            DataCell(Text(
+              discount > 0 ? '-₹${discount.toStringAsFixed(0)}' : '-',
+              style: AppTheme.moneyStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: discount > 0 ? AppTheme.info : AppTheme.textSecondary,
+              ),
+            )),
+            DataCell(Text('₹${netRent.toStringAsFixed(0)}', style: AppTheme.moneyStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+            DataCell(Text(
+              '₹${settled.toStringAsFixed(0)}',
+              style: AppTheme.moneyStyle(
+                fontSize: 12.5,
+                color: settled > 0 ? AppTheme.success : AppTheme.textSecondary,
+              ),
+            )),
+            DataCell(Text(
+              '₹${pending.toStringAsFixed(0)}',
+              style: AppTheme.moneyStyle(
+                fontSize: 12.5,
+                color: pending > 0 ? AppTheme.danger : AppTheme.textSecondary,
+              ),
+            )),
+            DataCell(AppTheme.statusChip(_statusLabel(status), sColor)),
+            DataCell(Row(mainAxisSize: MainAxisSize.min, children: [
+              _actionIcon(Icons.visibility_outlined, 'View', () => onViewFlat(context, r)),
+              if (r['leaseId'] != null)
+                _actionIcon(Icons.history, 'Payments', () => onViewPayments(context, r)),
+              if (status == 'paid' || status == 'advance_paid')
+                _actionIcon(Icons.share_outlined, 'Share Receipt', () => onShareReceipt(r)),
+            ])),
+          ],
+        );
       }).toList(),
     );
   }

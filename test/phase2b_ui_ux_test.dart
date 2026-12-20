@@ -180,7 +180,7 @@ void main() {
     expect(find.text('Users'), findsOneWidget);
   });
 
-  testWidgets('ReportsScreen renders mobile cards on phones and DataTable on tablets without overflow', (tester) async {
+  testWidgets('ReportsScreen renders compact statement on phones and DataTable on tablets without overflow', (tester) async {
     tester.view.physicalSize = const Size(360, 740);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -192,15 +192,15 @@ void main() {
     await _pumpBounded(tester);
 
     expect(find.byType(DataTable), findsNothing);
-    expect(find.text('Flat A-101 · Sunrise Residency'), findsOneWidget);
-    expect(find.text('Details'), findsWidgets);
-    expect(find.text('Payments'), findsWidgets);
+    expect(find.text('Net Rent Due'), findsOneWidget);
+    expect(find.text('A-101'), findsOneWidget);
+    expect(find.text('Arjun Mehta'), findsOneWidget);
 
     // Switch to tablet width.
     tester.view.physicalSize = const Size(800, 900);
     await _pumpBounded(tester);
 
-    expect(find.byType(DataTable), findsOneWidget);
+    expect(find.byType(DataTable), findsWidgets);
   });
 
   testWidgets('Core screens render cleanly across 320, 360, 390, and 430 mobile widths with enlarged text', (tester) async {

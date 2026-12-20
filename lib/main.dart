@@ -9,6 +9,7 @@ import 'screens/main_shell.dart';
 import 'supabase_config.dart';
 import 'theme.dart';
 import 'widgets/exit_confirmation_scope.dart';
+import 'widgets/motion_splash_screen.dart';
 import 'widgets/screen_skeletons.dart';
 
 void main() async {
@@ -109,20 +110,54 @@ class MyApp extends StatelessWidget {
   }
 }
 
-class RootGate extends StatelessWidget {
-  const RootGate({super.key});
+class RootGate extends StatefulWidget {
+  final bool enableSplash;
+
+  const RootGate({super.key, this.enableSplash = true});
+
+  @override
+  State<RootGate> createState() => _RootGateState();
+}
+
+class _RootGateState extends State<RootGate> {
+  late bool _splashDone = !widget.enableSplash;
+  String? _preboundSessionKey;
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+
+    // Begin hydrating AppProvider concurrently while the splash video plays
+    // when an authenticated session is restored early.
+    if (!auth.restoring && auth.isLoggedIn) {
+      final sessionKey = '${auth.user?['id']}';
+      if (_preboundSessionKey != sessionKey) {
+        _preboundSessionKey = sessionKey;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          context.read<AppProvider>().bindSession(sessionKey);
+        });
+      }
+    } else if (!auth.restoring && !auth.isLoggedIn) {
+      _preboundSessionKey = null;
+    }
+
     final Widget child;
-    if (auth.restoring) {
+    if (!_splashDone) {
+      child = MotionSplashScreen(
+        key: const ValueKey('motion_splash'),
+        onFinished: () {
+          if (mounted) setState(() => _splashDone = true);
+        },
+      );
+    } else if (auth.restoring) {
       child = const StartupLoadingScreen(key: ValueKey('startup_loading'));
     } else if (auth.isLoggedIn) {
       child = const MainShell(key: ValueKey('main_shell'));
     } else {
       child = const LoginScreen(key: ValueKey('login_screen'));
     }
+
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 220),
       switchInCurve: Curves.easeOut,

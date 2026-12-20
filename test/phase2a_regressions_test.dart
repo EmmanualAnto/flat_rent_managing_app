@@ -166,20 +166,24 @@ void main() {
     await tester.pumpWidget(_wrapWithProviders(app, auth, const ReportsScreen()));
     await _pumpBounded(tester);
 
-    // Search by tenant name only should keep Arjun Mehta visible.
+    // Open adaptive filter panel and search by tenant name only -> Arjun Mehta visible.
+    await tester.tap(find.byTooltip('Filter report'));
+    await _pumpBounded(tester);
     await tester.enterText(find.byType(TextFormField), 'Arjun');
-    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Apply'));
     await _pumpBounded(tester);
 
     expect(find.text('Arjun Mehta'), findsOneWidget);
     expect(find.text('Priya Nair'), findsNothing);
 
-    // Clear search and toggle Vacant visibility.
-    await tester.enterText(find.byType(TextFormField), '');
-    await tester.pump(const Duration(milliseconds: 350));
+    // Reset filters and enable Include Vacant Flats.
+    await tester.tap(find.byTooltip('Filter report'));
     await _pumpBounded(tester);
-
-    await tester.tap(find.widgetWithText(FilterChip, 'Vacant'));
+    await tester.tap(find.widgetWithText(TextButton, 'Reset Filters'));
+    await _pumpBounded(tester);
+    await tester.tap(find.byType(SwitchListTile));
+    await _pumpBounded(tester);
+    await tester.tap(find.text('Apply'));
     await _pumpBounded(tester);
 
     final verticalReportList = find.byWidgetPredicate(

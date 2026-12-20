@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
+import '../services/whatsapp_helper.dart';
 import '../theme.dart';
+import '../utils/date_formatters.dart';
 import 'document_attachments.dart';
 import 'loading_button.dart';
 
@@ -117,8 +119,12 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
     super.initState();
     final t = widget.initialTenant;
     _nameCtrl = TextEditingController(text: t.name);
-    _phoneCtrl = TextEditingController(text: t.phone);
-    _phone2Ctrl = TextEditingController(text: t.phone2);
+    _phoneCtrl = TextEditingController(
+      text: WhatsAppHelper.extractIndianLocal10(t.phone),
+    );
+    _phone2Ctrl = TextEditingController(
+      text: WhatsAppHelper.extractIndianLocal10(t.phone2),
+    );
     _ksebCtrl = TextEditingController(text: t.ksebNo);
     _addressCtrl = TextEditingController(text: t.address);
     _idProofCtrl = TextEditingController(text: t.idProof);
@@ -151,18 +157,11 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
     }
   }
 
-  DateTime? _parseDate(String raw) {
-    final clean = raw.split('T').first.trim();
-    return DateTime.tryParse(clean);
-  }
+  DateTime? _parseDate(String raw) => DateFormatters.tryParseDate(raw);
 
-  String _fmtIsoDate(DateTime d) {
-    final m = d.month.toString().padLeft(2, '0');
-    final day = d.day.toString().padLeft(2, '0');
-    return '${d.year}-$m-$day';
-  }
+  String _fmtIsoDate(DateTime d) => DateFormatters.toStorageDate(d);
 
-  String _fmtDisplayDate(DateTime d) => '${d.day}/${d.month}/${d.year}';
+  String _fmtDisplayDate(DateTime d) => DateFormatters.formatDate(d);
 
   IconData _iconForAmenity(String name) =>
       _amenityIcons[name.toLowerCase().trim()] ?? Icons.home_repair_service_outlined;
@@ -299,6 +298,12 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
       }
     }
 
+    final phoneNorm = WhatsAppHelper.normalizePhone(_phoneCtrl.text.trim());
+    final phone2Raw = _phone2Ctrl.text.trim();
+    final phone2Norm = phone2Raw.isNotEmpty
+        ? WhatsAppHelper.normalizePhone(phone2Raw)
+        : null;
+
     setState(() => _saving = true);
     final p = context.read<AppProvider>();
     final messenger = ScaffoldMessenger.of(context);
@@ -306,8 +311,8 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
       final updatedTenant = Tenant(
         id: widget.tenantId,
         name: _nameCtrl.text.trim(),
-        phone: _phoneCtrl.text.trim(),
-        phone2: _phone2Ctrl.text.trim(),
+        phone: phoneNorm.displayNumber ?? _phoneCtrl.text.trim(),
+        phone2: phone2Norm?.displayNumber ?? phone2Raw,
         ksebNo: _ksebCtrl.text.trim(),
         address: _addressCtrl.text.trim(),
         idProof: _idProofCtrl.text.trim(),
@@ -416,11 +421,15 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                           keyboardType: TextInputType.phone,
                           textInputAction: TextInputAction.next,
                           decoration: const InputDecoration(
-                            labelText: 'Primary Phone *',
+                            labelText: 'Primary Mobile *',
+                            hintText: '9876501234',
+                            prefixText: '+91 ',
                             prefixIcon: Icon(Icons.phone_outlined),
                           ),
-                          validator: (v) =>
-                              v == null || v.trim().isEmpty ? 'Enter phone number' : null,
+                          validator: (v) {
+                            final norm = WhatsAppHelper.normalizePhone(v);
+                            return norm.isValid ? null : norm.errorMessage;
+                          },
                         ),
                         const SizedBox(height: 12),
                         TextFormField(
@@ -428,9 +437,16 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                           keyboardType: TextInputType.phone,
                           textInputAction: TextInputAction.next,
                           decoration: const InputDecoration(
-                            labelText: 'Alternate Phone (optional)',
+                            labelText: 'Alternate Mobile (optional)',
+                            hintText: '9876501234',
+                            prefixText: '+91 ',
                             prefixIcon: Icon(Icons.phone_android_outlined),
                           ),
+                          validator: (v) {
+                            if (v == null || v.trim().isEmpty) return null;
+                            final norm = WhatsAppHelper.normalizePhone(v);
+                            return norm.isValid ? null : norm.errorMessage;
+                          },
                         ),
                         const SizedBox(height: 12),
                         TextFormField(
@@ -524,7 +540,7 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                                   label: 'Lease Start *',
                                   value: _leaseStart != null
                                       ? _fmtDisplayDate(_leaseStart!)
-                                      : currentLease.leaseStart,
+                                      : DateFormatters.formatDate(currentLease.leaseStart),
                                   onTap: () => _pickDate(isStart: true),
                                 ),
                               ),
@@ -534,7 +550,7 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                                   label: 'Lease End *',
                                   value: _leaseEnd != null
                                       ? _fmtDisplayDate(_leaseEnd!)
-                                      : currentLease.leaseEnd,
+                                      : DateFormatters.formatDate(currentLease.leaseEnd),
                                   onTap: () => _pickDate(isStart: false),
                                 ),
                               ),

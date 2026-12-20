@@ -5,6 +5,7 @@ import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
+import '../utils/date_formatters.dart';
 import '../widgets/account_menu_button.dart';
 import '../widgets/app_fab.dart';
 import '../widgets/app_loading.dart';
@@ -782,7 +783,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       const Divider(),
                       _bottomSheetRow(
                         'Lease Period',
-                        '${activeLease.leaseStart} → ${activeLease.leaseEnd}',
+                        '${DateFormatters.formatDate(activeLease.leaseStart)} → ${DateFormatters.formatDate(activeLease.leaseEnd)}',
                       ),
                       if (activeLease.securityDeposit > 0) ...[
                         const Divider(),
@@ -962,93 +963,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  double? _pendingForLease(AppProvider p, Tenant t, Lease lease) {
-    final match = p.dueSummary.firstWhere(
-      (d) => d['leaseId'] == lease.id,
-      orElse: () => p.dueSummary.firstWhere(
-        (d) => d['tenantId'] == t.id,
-        orElse: () => <String, dynamic>{},
-      ),
-    );
-    return (match['dueAmount'] as num?)?.toDouble();
-  }
-
   void _showNotifyDialog(BuildContext ctx, Tenant t, Lease lease) {
-    showDialog(
-      context: ctx,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Notify Tenant'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: AppTheme.iconBadge(
-                Icons.chat_outlined,
-                color: AppTheme.success,
-                background: AppTheme.success.withValues(alpha: 0.12),
-                size: 38,
-                iconSize: 19,
-              ),
-              title: Text(t.phone2.isNotEmpty ? 'WhatsApp (${t.phone})' : 'WhatsApp'),
-              onTap: () {
-                Navigator.pop(dCtx);
-                final p = ctx.read<AppProvider>();
-                WhatsAppHelper.sendReminder(
-                  phone: t.phone,
-                  tenantName: t.name,
-                  rentAmount: p.rentFor(lease),
-                  dueDay: 5,
-                  flatNumber: lease.flatNumber,
-                  buildingName: lease.buildingName,
-                  pendingAmount: _pendingForLease(p, t, lease),
-                  leaseEnd: lease.leaseEnd,
-                );
-              },
-            ),
-            if (t.phone2.isNotEmpty)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: AppTheme.iconBadge(
-                  Icons.chat_outlined,
-                  color: AppTheme.success,
-                  background: AppTheme.success.withValues(alpha: 0.12),
-                  size: 38,
-                  iconSize: 19,
-                ),
-                title: Text('WhatsApp (${t.phone2})'),
-                onTap: () {
-                  Navigator.pop(dCtx);
-                  final p = ctx.read<AppProvider>();
-                  WhatsAppHelper.sendReminder(
-                    phone: t.phone2,
-                    tenantName: t.name,
-                    rentAmount: p.rentFor(lease),
-                    dueDay: 5,
-                    flatNumber: lease.flatNumber,
-                    buildingName: lease.buildingName,
-                    pendingAmount: _pendingForLease(p, t, lease),
-                    leaseEnd: lease.leaseEnd,
-                  );
-                },
-              ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: AppTheme.iconBadge(
-                Icons.phone_outlined,
-                size: 38,
-                iconSize: 19,
-              ),
-              title: Text('Call ${t.phone}'),
-              onTap: () {
-                Navigator.pop(dCtx);
-                WhatsAppHelper.callPhone(phone: t.phone);
-              },
-            ),
-          ],
-        ),
-      ),
-    );
+    WhatsAppHelper.showNotifySheet(ctx, tenant: t, lease: lease);
   }
 
   Widget _bottomSheetRow(

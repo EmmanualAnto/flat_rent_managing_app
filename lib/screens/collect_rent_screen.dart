@@ -1,20 +1,16 @@
-import 'dart:io';
-import 'dart:ui' as ui;
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
-import 'package:whatsapp_share_plus/whatsapp_share_plus.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
+import '../services/receipt_service.dart';
+import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../responsive.dart';
+import '../utils/date_formatters.dart';
 import '../utils/rent_calculator.dart';
 import '../widgets/app_loading.dart';
-import '../widgets/brand_logo.dart';
 import '../widgets/loading_button.dart';
+import '../widgets/rent_receipt_widget.dart';
 
 enum CollectionScope { totalOutstanding, selectedMonth }
 
@@ -210,23 +206,22 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
     final day = (_payYear == now.year && _payMonth == now.month)
         ? now.day
         : now.day.clamp(1, lastDay);
-    _date =
-        '${_payYear.toString().padLeft(4, '0')}-${_payMonth.toString().padLeft(2, '0')}-${day.toString().padLeft(2, '0')}';
-    _dateCtrl.text = _date;
+    final selected = DateTime(_payYear, _payMonth, day);
+    _date = DateFormatters.toStorageDate(selected);
+    _dateCtrl.text = DateFormatters.formatDate(selected);
   }
 
   Future<void> _pickDate() async {
     final d = await showDatePicker(
       context: context,
-      initialDate: DateTime.now(),
+      initialDate: DateFormatters.tryParseDate(_date) ?? DateTime.now(),
       firstDate: DateTime(2020),
       lastDate: DateTime(2030),
     );
     if (d != null) {
       setState(() {
-        _date =
-            '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-        _dateCtrl.text = _date;
+        _date = DateFormatters.toStorageDate(d);
+        _dateCtrl.text = DateFormatters.formatDate(d);
       });
     }
   }
@@ -662,16 +657,42 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
       );
     }
 
+    final resolvedPeriod = _recordedPayments.length > 1
+        ? (_recordedPeriodLabel ??
+              ReceiptData.formatPeriod(recorded.month, recorded.year))
+        : ReceiptData.formatPeriod(recorded.month, recorded.year);
+    final receiptData = ReceiptData.fromSavedPayments(
+      _recordedPayments,
+      periodLabel: resolvedPeriod,
+      originalTotal:
+          _recordedOriginalTotal ?? (recorded.monthlyRent ?? recorded.amount),
+      netPayable: _recordedNetPayable ?? recorded.amount,
+      amountPaid: _recordedAmountPaid ?? recorded.amountPaid,
+      discount: _recordedDiscount ?? recorded.discount,
+      balance: _recordedBalance ?? recorded.balance,
+      status: _recordedStatus ?? (recorded.settled ? 'settled' : recorded.status),
+      date: recorded.paymentDate,
+      method: recorded.paymentMethod,
+      buildingName: recorded.buildingName ?? _lease?.buildingName,
+      flatNumber:
+          recorded.flatNumber ?? _lease?.flatNumber ?? widget.flatNo ?? '-',
+      tenantName:
+          recorded.tenantName ??
+          _lease?.tenantName ??
+          widget.tenantName ??
+          'Tenant',
+      recipientPhone: WhatsAppHelper.resolveTenantPhone(
+        p,
+        tenantId: recorded.tenantId ?? _lease?.tenantId,
+        lease: _lease,
+      ),
+    );
+
     try {
-      await _showReceipt(
-        recorded,
-        _recordedAmountPaid ?? recorded.amountPaid,
-        _recordedStatus ?? (recorded.settled ? 'settled' : recorded.status),
-        _recordedDiscount ?? recorded.discount,
-        _recordedOriginalTotal ?? (recorded.monthlyRent ?? recorded.amount),
-        _recordedNetPayable ?? recorded.amount,
-        _recordedBalance ?? recorded.balance,
-        _recordedPeriodLabel ?? '${recorded.month}/${recorded.year}',
+      await ReceiptService.showReceiptDialog(
+        context,
+        data: receiptData,
+        isOnline: p.isOnline,
       );
     } catch (_) {
       if (mounted) {
@@ -694,178 +715,6 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
     if (!mounted) return;
     setState(() => _showingReceipt = false);
     Navigator.pop(context, true);
-  }
-
-  Future<void> _showReceipt(
-    RentPayment saved,
-    double amountPaid,
-    String status,
-    double discount,
-    double originalTotal,
-    double netPayable,
-    double balance,
-    String periodLabel,
-  ) {
-    final rKey = GlobalKey();
-    final p = context.read<AppProvider>();
-    bool sharingReceipt = false;
-    return showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Payment Receipt'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (!p.isOnline)
-                  Container(
-                    width: double.infinity,
-                    margin: const EdgeInsets.only(bottom: 12),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppTheme.warning.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(AppTheme.radiusSm),
-                      border: Border.all(
-                        color: AppTheme.warning.withValues(alpha: 0.3),
-                      ),
-                    ),
-                    child: const Text(
-                      'Saved offline — will sync automatically when connected.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: AppTheme.textPrimary,
-                      ),
-                    ),
-                  ),
-                RepaintBoundary(
-                  key: rKey,
-                  child: _ReceiptWidget(
-                    receiptId: saved.id,
-                    buildingName: saved.buildingName ?? _lease?.buildingName,
-                    flatNumber:
-                        saved.flatNumber ??
-                        _lease?.flatNumber ??
-                        widget.flatNo ??
-                        '-',
-                    tenantName:
-                        saved.tenantName ??
-                        _lease?.tenantName ??
-                        widget.tenantName ??
-                        'Tenant',
-                    periodLabel: periodLabel,
-                    monthlyRent: originalTotal,
-                    netPayable: netPayable,
-                    amountPaid: amountPaid,
-                    discount: discount,
-                    balance: balance,
-                    status: status == 'paid'
-                        ? 'Paid'
-                        : (status == 'settled'
-                              ? 'Settled'
-                              : (status == 'partial' ? 'Partial' : 'Unpaid')),
-                    date: _date,
-                    method: _method,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: sharingReceipt ? null : () => Navigator.pop(ctx),
-              child: const Text('Close'),
-            ),
-            LoadingButton(
-              label: 'Share Receipt',
-              loadingLabel: 'Generating receipt...',
-              icon: Icons.share,
-              backgroundColor: AppTheme.accent,
-              expanded: false,
-              height: 46,
-              busy: sharingReceipt,
-              onPressed: () async {
-                final t = _lease;
-                if (t == null) return;
-                setDlg(() => sharingReceipt = true);
-                final name = saved.tenantName ?? t.tenantName ?? 'Tenant';
-                final monthYear = '$_payMonth/$_payYear';
-                final tenant = p.tenants.firstWhere(
-                  (x) => x.id == t.tenantId,
-                  orElse: () => Tenant(name: name, phone: ''),
-                );
-                final phone = tenant.phone;
-                try {
-                  final boundary =
-                      rKey.currentContext?.findRenderObject()
-                          as RenderRepaintBoundary?;
-                  if (boundary != null) {
-                    final image = await boundary.toImage(pixelRatio: 3);
-                    final byteData = await image.toByteData(
-                      format: ui.ImageByteFormat.png,
-                    );
-                    if (byteData != null) {
-                      final bytes = byteData.buffer.asUint8List();
-                      if (ctx.mounted) Navigator.pop(ctx);
-                      if (kIsWeb || phone.isEmpty) {
-                        await Share.shareXFiles([
-                          XFile.fromData(
-                            bytes,
-                            mimeType: 'image/png',
-                            name: 'rent_receipt_$monthYear.png',
-                          ),
-                        ], text: 'Rent Receipt for $name — $monthYear');
-                      } else {
-                        final dir = await getTemporaryDirectory();
-                        final file = File(
-                          '${dir.path}/receipt_${DateTime.now().millisecondsSinceEpoch}.png',
-                        );
-                        await file.writeAsBytes(bytes);
-                        try {
-                          await WhatsappSharePlus.shareImageToWhatsapp(
-                            imagePath: file.path,
-                            text: 'Rent Receipt for $name — $monthYear',
-                            phone: phone,
-                          );
-                        } catch (_) {
-                          await Share.shareXFiles([
-                            XFile(file.path),
-                          ], text: 'Rent Receipt for $name — $monthYear');
-                        }
-                      }
-                      return;
-                    }
-                  }
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Could not generate receipt image'),
-                        backgroundColor: AppTheme.danger,
-                      ),
-                    );
-                  }
-                } catch (_) {
-                  if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Failed to share receipt'),
-                        backgroundColor: AppTheme.danger,
-                      ),
-                    );
-                  }
-                } finally {
-                  if (ctx.mounted) setDlg(() => sharingReceipt = false);
-                }
-              },
-            ),
-          ],
-        ),
-      ),
-    );
   }
 
   @override
@@ -1657,146 +1506,6 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                       fontSize: 14,
                       color: valueColor ?? AppTheme.textPrimary,
                     ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ReceiptWidget extends StatelessWidget {
-  final int? receiptId;
-  final String? buildingName;
-  final String flatNumber, tenantName, periodLabel, status, date, method;
-  final double monthlyRent, netPayable, amountPaid, discount, balance;
-
-  const _ReceiptWidget({
-    this.receiptId,
-    this.buildingName,
-    required this.flatNumber,
-    required this.tenantName,
-    required this.periodLabel,
-    required this.monthlyRent,
-    required this.netPayable,
-    required this.amountPaid,
-    required this.discount,
-    required this.balance,
-    required this.status,
-    required this.date,
-    required this.method,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    // Size from MediaQuery instead of LayoutBuilder because AlertDialog measures
-    // intrinsic content width, which LayoutBuilder does not support.
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final available = (screenWidth - 136.0).clamp(160.0, 360.0);
-    final narrow = screenWidth <= 420;
-    return Container(
-      width: available,
-      padding: EdgeInsets.all(narrow ? 16 : 20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(AppTheme.radiusLg),
-        border: Border.all(color: AppTheme.primary, width: 1.8),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const BrandLogo(variant: BrandLogoVariant.receipt, height: 36),
-          const SizedBox(height: 12),
-          Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: narrow ? 14 : 24,
-              vertical: 8,
-            ),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [AppTheme.primaryDark, AppTheme.primary],
-              ),
-              borderRadius: BorderRadius.circular(99),
-            ),
-            child: Text(
-              status.toUpperCase(),
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: narrow ? 18 : 22,
-                letterSpacing: narrow ? 2 : 4,
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          const Text(
-            'Rent Receipt',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: AppTheme.textPrimary,
-            ),
-          ),
-          const Divider(height: 24),
-          if (receiptId != null) _row('Receipt No', '#$receiptId'),
-          if (buildingName != null && buildingName!.isNotEmpty)
-            _row('Building', buildingName!),
-          _row('Flat No', flatNumber),
-          _row('Tenant', tenantName),
-          _row('Period', periodLabel),
-          _row('Original Rent', '₹${monthlyRent.toStringAsFixed(0)}'),
-          if (discount > 0)
-            _row('Discount', '-₹${discount.toStringAsFixed(0)}'),
-          _row('Net Payable', '₹${netPayable.toStringAsFixed(0)}'),
-          _row('Amount Paid', '₹${amountPaid.toStringAsFixed(0)}'),
-          if (balance > 0)
-            _row('Remaining Balance', '₹${balance.toStringAsFixed(0)}'),
-          if (balance < 0)
-            _row('Advance Payment', '₹${(-balance).toStringAsFixed(0)}'),
-          _row('Method', method),
-          _row('Date', date),
-          const Divider(height: 24),
-          const Text(
-            'Thank you!',
-            style: TextStyle(
-              fontSize: 14,
-              color: AppTheme.textSecondary,
-              fontStyle: FontStyle.italic,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _row(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            flex: 5,
-            child: Text(
-              label,
-              style: const TextStyle(
-                fontSize: 13,
-                color: AppTheme.textSecondary,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            flex: 6,
-            child: Text(
-              value,
-              textAlign: TextAlign.end,
-              style: const TextStyle(
-                fontSize: 13,
-                color: AppTheme.textPrimary,
-                fontWeight: FontWeight.w600,
-              ),
             ),
           ),
         ],

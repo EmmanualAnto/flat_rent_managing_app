@@ -372,7 +372,7 @@ void main() {
     expect(recorded.status, 'partial');
 
     expect(find.text('Payment Receipt'), findsOneWidget);
-    expect(find.text('Rent Receipt'), findsOneWidget);
+    expect(find.text('RENT RECEIPT'), findsOneWidget);
     expect(find.text('PARTIAL'), findsOneWidget);
 
     await tester.tap(find.text('Close'));

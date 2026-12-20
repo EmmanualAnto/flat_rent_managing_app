@@ -292,10 +292,11 @@ void main() {
       expect(find.text('₹9000'), findsWidgets);
       expect(find.text('Discount ₹1000'), findsOneWidget);
 
-      // ReportsScreen: shows Discount ₹1,000, Allocated ₹9,000 (not ₹10,000), Outstanding ₹0.
+      // ReportsScreen: shows Net Rent Due ₹9,000, Settled Rent ₹9,000, Discount ₹1,000, Outstanding ₹0.
       await tester.pumpWidget(_wrapWithProviders(app, auth, const ReportsScreen()));
       await _pumpBounded(tester);
-      expect(find.text('Discount ₹1000'), findsWidgets);
+      expect(find.text('Disc ₹1000'), findsWidgets);
+      expect(find.text('₹9000'), findsWidgets);
 
       // Reload into fresh AppProvider -> persisted values remain consistent.
       await app.flushPersistence();

@@ -3,11 +3,14 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
+import '../services/receipt_service.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
+import '../utils/date_formatters.dart';
 import '../widgets/document_attachments.dart';
 import '../widgets/edit_tenant_dialog.dart';
 import '../widgets/loading_button.dart';
+import '../widgets/rent_receipt_widget.dart';
 import '../widgets/screen_skeletons.dart';
 import 'collect_rent_screen.dart';
 
@@ -274,9 +277,9 @@ class TenantDetailsScreen extends StatelessWidget {
                                       ),
                                     ),
                                     subtitle: Text(
-                                      '${l.leaseStart} → ${l.leaseEnd} · Deposit ₹${l.securityDeposit.toStringAsFixed(0)}'
+                                      '${DateFormatters.formatDate(l.leaseStart)} → ${DateFormatters.formatDate(l.leaseEnd)} · Deposit ₹${l.securityDeposit.toStringAsFixed(0)}'
                                       '${l.advanceMonths > 0 ? ' · ${l.advanceMonths}m adv' : ''} · '
-                                      '${l.moveOutDate != null ? 'Moved out ${l.moveOutDate}' : 'Active'}',
+                                      '${l.moveOutDate != null ? 'Moved out ${DateFormatters.formatDate(l.moveOutDate)}' : 'Active'}',
                                       style: const TextStyle(
                                         fontSize: 12,
                                         color: AppTheme.textSecondary,
@@ -417,100 +420,7 @@ class TenantDetailsScreen extends StatelessWidget {
   }
 
   void _notify(BuildContext ctx, Tenant t, Lease lease) {
-    final second = t.phone2.isNotEmpty;
-    showDialog(
-      context: ctx,
-      builder: (dCtx) => AlertDialog(
-        title: const Text('Notify Tenant'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _notifyTile(
-              dCtx,
-              ctx,
-              t,
-              lease,
-              t.phone,
-              second ? 'WhatsApp (${t.phone})' : 'WhatsApp',
-              Icons.chat_outlined,
-              AppTheme.success,
-            ),
-            if (second)
-              _notifyTile(
-                dCtx,
-                ctx,
-                t,
-                lease,
-                t.phone2,
-                'WhatsApp (${t.phone2})',
-                Icons.chat_outlined,
-                AppTheme.success,
-              ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: AppTheme.iconBadge(
-                Icons.phone_outlined,
-                size: 38,
-                iconSize: 19,
-              ),
-              title: Text('Call ${t.phone}'),
-              onTap: () {
-                Navigator.pop(dCtx);
-                WhatsAppHelper.callPhone(phone: t.phone);
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  double? _pendingForLease(AppProvider p, Tenant t, Lease lease) {
-    final match = p.dueSummary.firstWhere(
-      (d) => d['leaseId'] == lease.id,
-      orElse: () => p.dueSummary.firstWhere(
-        (d) => d['tenantId'] == t.id,
-        orElse: () => <String, dynamic>{},
-      ),
-    );
-    return (match['dueAmount'] as num?)?.toDouble();
-  }
-
-  Widget _notifyTile(
-    BuildContext dCtx,
-    BuildContext ctx,
-    Tenant t,
-    Lease lease,
-    String phone,
-    String label,
-    IconData icon,
-    Color color,
-  ) {
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: AppTheme.iconBadge(
-        icon,
-        color: color,
-        background: color.withValues(alpha: 0.12),
-        size: 38,
-        iconSize: 19,
-      ),
-      title: Text(label),
-      onTap: () {
-        Navigator.pop(dCtx);
-        final p = ctx.read<AppProvider>();
-        WhatsAppHelper.sendReminder(
-          phone: phone,
-          tenantName: t.name,
-          rentAmount: p.rentFor(lease),
-          dueDay: 5,
-          flatNumber: lease.flatNumber,
-          buildingName: lease.buildingName,
-          pendingAmount: _pendingForLease(p, t, lease),
-          leaseEnd: lease.leaseEnd,
-        );
-      },
-    );
+    WhatsAppHelper.showNotifySheet(ctx, tenant: t, lease: lease);
   }
 
   List<Widget> _buildLeaseSection(BuildContext ctx, Tenant t, Lease al) {
@@ -531,8 +441,8 @@ class TenantDetailsScreen extends StatelessWidget {
           _row('Security Deposit', '₹${al.securityDeposit.toStringAsFixed(0)}',
               isMoney: true),
           if (al.advanceMonths > 0) _row('Advance Months', '${al.advanceMonths} mo'),
-          _row('Lease Period', '${al.leaseStart} → ${al.leaseEnd}'),
-          if (al.moveOutDate != null) _row('Move Out Date', al.moveOutDate!),
+          _row('Lease Period', '${DateFormatters.formatDate(al.leaseStart)} → ${DateFormatters.formatDate(al.leaseEnd)}'),
+          if (al.moveOutDate != null) _row('Move Out Date', DateFormatters.formatDate(al.moveOutDate!)),
           const SizedBox(height: 8),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -892,45 +802,34 @@ class _PaymentHistory extends StatefulWidget {
 
 class _PaymentHistoryState extends State<_PaymentHistory> {
   bool _showAll = false;
+  int? _sharingId;
 
-  Future<void> _shareReceiptAsWhatsApp(BuildContext ctx, RentPayment pmt) async {
+  Future<void> _shareReceiptImage(BuildContext ctx, RentPayment pmt) async {
+    if (_sharingId != null) return;
     final p = context.read<AppProvider>();
     final lease = p.getLease(pmt.leaseId) ??
         widget.leases.firstWhere(
           (l) => l.id == pmt.leaseId,
           orElse: () => Lease(tenantId: 0, flatId: 0, leaseStart: '', leaseEnd: ''),
         );
-    final tenant = p.getTenant(lease.tenantId) ??
-        Tenant(name: pmt.tenantName ?? 'Tenant', phone: lease.tenantPhone ?? '');
-    if (tenant.phone.isEmpty) {
-      if (ctx.mounted) {
-        ScaffoldMessenger.of(ctx).showSnackBar(
-          const SnackBar(content: Text('No phone number for this tenant')),
-        );
-      }
-      return;
-    }
-
     final flat = p.getFlat(lease.flatId);
     final bld = flat != null ? p.getBuilding(flat.buildingId) : null;
     final flatNo = pmt.flatNumber ?? lease.flatNumber ?? flat?.flatNumber;
     final bldName = pmt.buildingName ?? lease.buildingName ?? bld?.buildingName;
 
-    await WhatsAppHelper.sendPaymentReceipt(
-      phone: tenant.phone,
-      tenantName: tenant.name,
-      amountPaid: pmt.amountPaid,
-      monthYear: '${pmt.month}/${pmt.year}',
-      flatNumber: flatNo,
-      buildingName: bldName,
-      paymentMethod: pmt.paymentMethod,
-      date: pmt.paymentDate,
-      balance: pmt.balance > 0 ? pmt.balance : 0,
-      originalRent: pmt.monthlyRent ?? p.rentFor(lease),
-      discount: pmt.discount,
-      netPayable: pmt.amount,
-      advancePayment: pmt.balance < 0 ? -pmt.balance : 0,
-    );
+    setState(() => _sharingId = pmt.id ?? -1);
+    try {
+      final data = ReceiptData.fromPayment(
+        pmt,
+        provider: p,
+        lease: lease.id != null ? lease : null,
+        flatNumber: flatNo,
+        buildingName: bldName,
+      );
+      await ReceiptService.shareReceiptImage(ctx, data: data);
+    } finally {
+      if (mounted) setState(() => _sharingId = null);
+    }
   }
 
   @override
@@ -1004,7 +903,7 @@ class _PaymentHistoryState extends State<_PaymentHistory> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '$periodLabel · ${pmt.paymentMethod} · ${pmt.paymentDate}',
+                            '$periodLabel · ${pmt.paymentMethod} · ${DateFormatters.formatDate(pmt.paymentDate)}',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -1018,12 +917,23 @@ class _PaymentHistoryState extends State<_PaymentHistory> {
                     const SizedBox(width: 8),
                     IconButton(
                       tooltip: 'Share receipt',
-                      icon: const Icon(
-                        Icons.share_outlined,
-                        size: 20,
-                        color: AppTheme.primary,
-                      ),
-                      onPressed: () => _shareReceiptAsWhatsApp(context, pmt),
+                      icon: _sharingId == (pmt.id ?? -1)
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppTheme.primary,
+                              ),
+                            )
+                          : const Icon(
+                              Icons.share_outlined,
+                              size: 20,
+                              color: AppTheme.primary,
+                            ),
+                      onPressed: _sharingId != null
+                          ? null
+                          : () => _shareReceiptImage(context, pmt),
                     ),
                     AppTheme.statusChip(statusLabel, statusColor),
                   ],

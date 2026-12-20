@@ -4,6 +4,7 @@ import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
+import '../utils/date_formatters.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/loading_button.dart';
 
@@ -228,7 +229,10 @@ class _MoveOutScreenState extends State<MoveOutScreen> {
                                 _row('Advance Months', '${_activeLease!.advanceMonths} mo'),
                               ],
                               const Divider(),
-                              _row('Lease Period', '${_activeLease!.leaseStart} → ${_activeLease!.leaseEnd}'),
+                              _row(
+                                'Lease Period',
+                                '${DateFormatters.formatDate(_activeLease!.leaseStart)} → ${DateFormatters.formatDate(_activeLease!.leaseEnd)}',
+                              ),
                             ],
                           ),
                         ),

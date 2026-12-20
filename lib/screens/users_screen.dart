@@ -7,6 +7,7 @@ import '../responsive.dart';
 import '../services/api_service.dart';
 import '../services/data_store.dart';
 import '../theme.dart';
+import '../utils/date_formatters.dart';
 import '../widgets/account_menu_button.dart';
 import '../widgets/app_fab.dart';
 import '../widgets/app_loading.dart';
@@ -534,7 +535,7 @@ class _UsersScreenState extends State<UsersScreen> {
                               if (!isActive) 'Disabled',
                               if (mustChange) 'Temp password',
                               if (lastLogin != null && lastLogin.isNotEmpty)
-                                'Last login: ${lastLogin.split('T').first}',
+                                'Last login: ${DateFormatters.formatDate(lastLogin)}',
                             ];
                             return Container(
                               margin: const EdgeInsets.only(bottom: 12),

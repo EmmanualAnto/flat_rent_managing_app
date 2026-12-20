@@ -49,6 +49,7 @@ dependencies:
   whatsapp_share_plus: ^2.0.0
   file_picker: ^13.4.0
   supabase_flutter: ^2.8.3
+  video_player: ^2.9.2
 
 dev_dependencies:
   flutter_test:
@@ -74,6 +75,7 @@ flutter:
 
   assets:
     - assets/branding/
+    - assets/videos/splash_animation.mp4
 
   fonts:
     - family: PlusJakartaSans
