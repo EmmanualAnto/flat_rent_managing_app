@@ -62,10 +62,10 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    // Add a payment for an earlier rent month (Jan 2026) but paid on a LATER paymentDate (2026-12-18).
+    // Add a payment for an earlier rent month (Mar 2026, after 2m move-in advance) paid on a LATER paymentDate (2026-12-18).
     await tester.runAsync(() => app.addPayment(RentPayment(
       leaseId: 1,
-      month: 1,
+      month: 3,
       year: 2026,
       amount: 17500,
       amountPaid: 17500,
@@ -137,12 +137,13 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     // Demo seed has 5 payments (none non-settled 'paid'); add 21 'paid' => 26 total, 21 'Paid'.
+    final agreement=await tester.runAsync(()=>app.createLease(Lease(tenantId:1,flatId:3,leaseStart:'2025-01-01',leaseEnd:'2026-12-31',monthlyRent:1000)));
     for (int i = 1; i <= 21; i++) {
       final day = i.toString().padLeft(2, '0');
       await tester.runAsync(() => app.addPayment(RentPayment(
-        leaseId: 1,
-        month: 12,
-        year: 2026,
+        leaseId: agreement!.id!,
+        month: (i-1)%12+1,
+        year: 2025+(i-1)~/12,
         amount: 1000,
         amountPaid: 1000,
         balance: 0,

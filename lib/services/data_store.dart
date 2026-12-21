@@ -21,7 +21,8 @@ class DataStore {
   bool _demoSeeded = false;
   String _namespace = 'default';
   int _namespaceVersion = 0;
-  Future<void> _persistQueue = Future.value();
+  SharedPreferences? _prefs;
+  Future<void>? _persistQueue;
 
   static const String _demoUsersKey = 'demo_users';
   static const String _demoUserSeqKey = 'demo_user_seq';
@@ -30,7 +31,10 @@ class DataStore {
   String _k(String key) => '${_namespace}_$key';
 
   void activateForUser(String userId, String username) {
-    _namespace = userId;
+    final envPrefix = AppConfig.isDemoMode
+        ? ''
+        : '${AppConfig.current.environmentLabel}_';
+    _namespace = '$envPrefix$userId';
     _buildings = [];
     _flats = [];
     _tenants = [];
@@ -43,14 +47,14 @@ class DataStore {
     _demoSeeded = false;
     _prefsOk = true;
     _namespaceVersion++;
-    _persistQueue = Future.value();
+    _prefs=null; _persistQueue=null;
   }
 
   Future<void> _ensureLoaded() async {
     if (_loaded) return;
     if (!_prefsOk) { _loaded = true; return; }
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs=_prefs??=await SharedPreferences.getInstance();
       _buildings = _decodeList(prefs.getString(_k('buildings')), Building.fromMap);
       _flats = _decodeList(prefs.getString(_k('flats')), Flat.fromMap);
       _tenants = _decodeList(prefs.getString(_k('tenants')), Tenant.fromMap);
@@ -79,22 +83,28 @@ class DataStore {
   }
 
   Future<void> _persist() async {
-    if (!_prefsOk) return;
+    if (!_prefsOk) throw StateError('Storage unavailable');
     // Chain writes so overlapping saves don't race each other.
     final ns = _namespace;
     final version = _namespaceVersion;
     final previous = _persistQueue;
-    final next = previous.then((_) => _writeNow(ns, version));
-    _persistQueue = next.catchError((_) {});
+    final next = previous == null
+        ? _writeNow(ns, version)
+        : previous.then((_) => _writeNow(ns, version));
+    late final Future<void> queued;
+    queued = next.catchError((Object _) {}).whenComplete(() {
+      if (identical(_persistQueue, queued)) _persistQueue = null;
+    });
+    _persistQueue = queued;
     return next;
   }
 
   Future<void> _writeNow(String ns, int version) async {
     if (!_prefsOk || ns != _namespace || version != _namespaceVersion) return;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = _prefs ??= await SharedPreferences.getInstance();
       // Write all keys in one parallel batch instead of one await per key.
-      await Future.wait<Object?>([
+      final writes = await Future.wait<Object?>([
         prefs.setString(_k('buildings'), jsonEncode(_buildings.map((b) => b.toMap()).toList())),
         prefs.setString(_k('flats'), jsonEncode(_flats.map((f) => f.toMap()).toList())),
         prefs.setString(_k('tenants'), jsonEncode(_tenants.map((t) => t.toMap()).toList())),
@@ -109,7 +119,11 @@ class DataStore {
         prefs.setInt(_k('lSeq'), _lSeq),
         prefs.setInt(_k('pSeq'), _pSeq),
       ]);
-    } catch (_) { _prefsOk = false; }
+      if (writes.contains(false)) throw StateError('Could not save local data');
+    } catch (_) {
+      _loaded = false;
+      rethrow;
+    }
   }
 
   // --- Buildings ---
@@ -211,7 +225,7 @@ class DataStore {
     final i = _leases.indexWhere((l) => l.id == leaseId);
     if (i != -1) {
       final old = _leases[i];
-      _leases[i] = Lease(id: old.id, tenantId: old.tenantId, flatId: old.flatId, leaseStart: old.leaseStart, leaseEnd: old.leaseEnd, monthlyRent: old.monthlyRent, advanceMonths: old.advanceMonths, securityDeposit: old.securityDeposit, moveOutDate: date, flatNumber: old.flatNumber, buildingName: old.buildingName, buildingId: old.buildingId, tenantName: old.tenantName, tenantPhone: old.tenantPhone);
+      _leases[i]=old.copyWith(moveOutDate:date);
       final fi = _flats.indexWhere((f) => f.id == old.flatId);
       if (fi != -1) _flats[fi] = Flat(id: _flats[fi].id, buildingId: _flats[fi].buildingId, flatNumber: _flats[fi].flatNumber, floor: _flats[fi].floor, monthlyRent: _flats[fi].monthlyRent, status: 'vacant');
       _addPendingOp('moveOut', 'lease', {'id': leaseId, 'moveOutDate': date}); await _persist();
@@ -228,7 +242,7 @@ class DataStore {
   }
   Future<RentPayment> insertPayment(RentPayment p) async {
     await _ensureLoaded();
-    final n = RentPayment(id: ++_pSeq, leaseId: p.leaseId, month: p.month, year: p.year, amount: p.amount, amountPaid: p.amountPaid, balance: p.balance, paymentDate: p.paymentDate, paymentMethod: p.paymentMethod, status: p.status, settled: p.settled, discount: p.discount, tenantId: p.tenantId, flatId: p.flatId, buildingId: p.buildingId, tenantName: p.tenantName, flatNumber: p.flatNumber, buildingName: p.buildingName, monthlyRent: p.monthlyRent);
+    final n = p.copyWith(id: ++_pSeq);
     _payments.add(n); _addPendingOp('insert', 'payment', n.toMap()); await _persist(); return n;
   }
 
@@ -289,7 +303,7 @@ class DataStore {
     await _persist();
   }
 
-  Future<void> flush() => _persistQueue;
+  Future<void> flush() => _persistQueue??Future.value();
 
   Future<void> clearAllForCurrentUser() async {
     await _ensureLoaded();
@@ -307,7 +321,7 @@ class DataStore {
     _pSeq = 0;
     _demoSeeded = false;
     _namespaceVersion++;
-    _persistQueue = Future.value();
+    _persistQueue = null;
     await _persist();
   }
 

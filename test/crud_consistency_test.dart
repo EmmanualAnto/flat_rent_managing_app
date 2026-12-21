@@ -22,7 +22,7 @@ Widget _wrapWithProviders(AppProvider app, AuthProvider auth, Widget child) {
       ChangeNotifierProvider<AuthProvider>.value(value: auth),
       ChangeNotifierProvider<AppProvider>.value(value: app),
     ],
-    child: MaterialApp(home: child),
+    child: MaterialApp(key:ValueKey(child.runtimeType),home: child),
   );
 }
 
@@ -176,26 +176,23 @@ void main() {
         isTrue,
       );
 
-      // Edit the occupied flat rent & verify active lease rent syncs cleanly.
+      final agreed = app.getActiveLeaseByFlat(occupiedFlat.id!)!.monthlyRent;
       await tester.pumpWidget(
         _wrapWithProviders(app, auth, AddEditFlatScreen(flat: occupiedFlat)),
       );
       await _pumpBounded(tester);
 
       expect(find.textContaining('Building: Sapphire Heights'), findsOneWidget);
-      final rentField = find.byWidgetPredicate(
-        (w) =>
-            w is TextFormField &&
-            w.controller?.text == occupiedFlat.monthlyRent.toStringAsFixed(0),
-      );
-      await tester.enterText(rentField, '21500');
+      expect(find.text('Monthly Rent (₹) *'), findsNothing);
+      await tester.enterText(find.widgetWithText(TextFormField,'Flat Number *'),'R-101');
       final saveFlatBtn = find.text('Save Changes');
       await tester.ensureVisible(saveFlatBtn);
       await tester.tap(saveFlatBtn);
       await _pumpBounded(tester);
 
-      expect(app.getFlat(occupiedFlat.id!)!.monthlyRent, 21500);
-      expect(app.getActiveLeaseByFlat(occupiedFlat.id!)!.monthlyRent, 21500);
+      expect(app.getFlat(occupiedFlat.id!)!.flatNumber,'R-101');
+      expect(app.getFlat(occupiedFlat.id!)!.monthlyRent, occupiedFlat.monthlyRent);
+      expect(app.getActiveLeaseByFlat(occupiedFlat.id!)!.monthlyRent, agreed);
 
       // Reload into a fresh AppProvider and verify persistence.
       await app.flushPersistence();
@@ -206,10 +203,11 @@ void main() {
         reloaded.getBuilding(building.id!)!.buildingName,
         'Sapphire Heights',
       );
-      expect(reloaded.getFlat(occupiedFlat.id!)!.monthlyRent, 21500);
+      expect(reloaded.getFlat(occupiedFlat.id!)!.flatNumber,'R-101');
+      expect(reloaded.getFlat(occupiedFlat.id!)!.monthlyRent, occupiedFlat.monthlyRent);
       expect(
         reloaded.getActiveLeaseByFlat(occupiedFlat.id!)!.monthlyRent,
-        21500,
+        agreed,
       );
     },
   );
@@ -238,7 +236,6 @@ void main() {
             monthlyRent: 9500,
             advanceMonths: 1,
             securityDeposit: 15000,
-            moveOutDate: '2024-12-20',
           ),
         ),
       );
@@ -258,6 +255,7 @@ void main() {
           ),
         ),
       );
+      await tester.runAsync(()=>app.moveOut(historicalLease!.id!, '2024-12-20'));
 
       await tester.pumpWidget(
         _wrapWithProviders(
@@ -279,7 +277,7 @@ void main() {
         'Rohan Updated',
       );
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Alternate Phone (optional)'),
+        find.widgetWithText(TextFormField, 'Alternate Mobile (optional)'),
         '9876500099',
       );
       await tester.enterText(
@@ -299,8 +297,9 @@ void main() {
         TextFormField,
         'Monthly Rent (₹) *',
       );
-      await tester.ensureVisible(leaseRentField);
-      await tester.enterText(leaseRentField, '19250');
+      expect(leaseRentField,findsNothing);
+      final agreement=app.getLeasesByTenant(activeTenant.id!).firstWhere((l)=>l.moveOutDate==null);
+      final legacy=app.getFlat(agreement.flatId)!.monthlyRent;
 
       final depositField = find.widgetWithText(
         TextFormField,
@@ -309,14 +308,17 @@ void main() {
       await tester.ensureVisible(depositField);
       await tester.enterText(depositField, '60000');
 
+      FocusManager.instance.primaryFocus?.unfocus();
+      await _pumpBounded(tester);
       final saveBtn = find.text('Save Changes');
       await tester.ensureVisible(saveBtn);
+      await _pumpBounded(tester);
       await tester.tap(saveBtn);
       await _pumpBounded(tester);
 
       final savedTenant = app.getTenant(activeTenant.id!)!;
       expect(savedTenant.name, 'Rohan Updated');
-      expect(savedTenant.phone2, '9876500099');
+      expect(savedTenant.phone2, '+919876500099');
       expect(savedTenant.ksebNo, 'KSEB-998811');
       expect(savedTenant.address, '42 MG Road, Kochi');
       expect(savedTenant.idProof, 'Aadhaar 4321-8765-0001');
@@ -324,9 +326,9 @@ void main() {
       final activeAfter = app
           .getLeasesByTenant(activeTenant.id!)
           .firstWhere((l) => l.moveOutDate == null);
-      expect(activeAfter.monthlyRent, 19250);
+      expect(activeAfter.monthlyRent, agreement.monthlyRent);
       expect(activeAfter.securityDeposit, 60000);
-      expect(app.getFlat(activeAfter.flatId)!.monthlyRent, 19250);
+      expect(app.getFlat(activeAfter.flatId)!.monthlyRent, legacy);
 
       // Historical moved-out lease and its payment values remain unchanged.
       final oldLeaseAfter = app.getLease(historicalLease!.id!)!;
@@ -420,6 +422,7 @@ void main() {
       );
       await _pumpBounded(tester);
 
+      expect(find.textContaining(activeTenant.name),findsWidgets);
       // Open popup menu on activeTenant card.
       final actionsMenu = find.byTooltip('Tenant actions').first;
       await tester.tap(actionsMenu);
@@ -511,6 +514,7 @@ void main() {
       final failingApi = _StubFailingApiService(
         seedBuildings: [seedBld],
         seedFlats: [seedFlat],
+        seedLeases: const [],seedPayments:const [],
         seedTenants: [seedTenant],
       );
 

@@ -24,7 +24,7 @@ class BuildingDetailsScreen extends StatelessWidget {
     final current = p.getBuilding(building.id!) ?? building;
     final flats = p.getFlatsByBuilding(current.id!);
     final occupiedCount = flats.where((f) => f.status == 'occupied').length;
-    final totalMonthlyRent = flats.fold<double>(0, (s, f) => s + f.monthlyRent);
+    final totalMonthlyRent = flats.fold<double>(0, (s, f) => s + p.occupiedRent(f));
     final location = [current.address, current.area].where((e) => e.isNotEmpty).join(' · ');
     final progress = p.buildingCollectionProgress(current.id!);
 
@@ -376,8 +376,8 @@ class BuildingDetailsScreen extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 3),
-                    Text(
-                      '₹${f.monthlyRent.toStringAsFixed(0)}/mo',
+                    if(activeLease!=null) Text(
+                      '₹${p.rentFor(activeLease).toStringAsFixed(0)}/mo',
                       style: AppTheme.moneyStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w700,

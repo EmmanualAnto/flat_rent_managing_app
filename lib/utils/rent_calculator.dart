@@ -81,6 +81,23 @@ class CollectionPreview {
   final double alreadyPaid;
   final double previousDiscount;
   final double advanceCreditAvailable;
+  final double cashReceived;
+  double get appliedCredit => advanceCreditAvailable
+      .clamp(
+        0.0,
+        (originalRent - previousDiscount - alreadyPaid).clamp(
+          0.0,
+          double.infinity,
+        ),
+      )
+      ._rupees;
+  double get outgoingCredit =>
+      (cashReceived +
+              advanceCreditAvailable -
+              (originalRent - previousDiscount))
+          .clamp(0.0, double.infinity)
+          ._rupees;
+  bool get settled => maxNewDiscount < 0.005;
   final double maxNewDiscount;
   final double discountApplied;
   final double netRentForPeriod;
@@ -94,6 +111,7 @@ class CollectionPreview {
     required this.alreadyPaid,
     required this.previousDiscount,
     required this.advanceCreditAvailable,
+    required this.cashReceived,
     required this.maxNewDiscount,
     required this.discountApplied,
     required this.netRentForPeriod,
@@ -107,10 +125,89 @@ class CollectionPreview {
 /// Shared rent, discount, balance, and advance calculation rules used by
 /// AppProvider, CollectRentScreen, and ReportsScreen.
 class RentCalculator {
-  static ({int year, int month}) parseYearMonth(String isoDate, DateTime fallback) {
+  static Lease revise(
+    Lease lease,
+    List<RentPayment> payments,
+    RentChange? old,
+    RentChange? next,
+    DateTime now,
+  ) {
+    final current = rentalMonth(now);
+    if (lease.moveOutDate != null) throw StateError('This lease has ended.');
+    final changes = [...lease.changes];
+    if (old != null && (!old.date.isAfter(current) || !changes.remove(old))) {
+      throw StateError('Only scheduled changes can be edited.');
+    }
+    if (next != null) {
+      if (!validRent(next.amount)) {
+        throw StateError(
+          'Enter a positive rent with up to two decimal places.',
+        );
+      }
+      if (next.date != rentalMonth(next.date) ||
+          next.date.isBefore(lease.startMonth)) {
+        throw StateError('Choose a month within the lease.');
+      }
+      if (changes.any((c) => c.date == next.date)) {
+        throw StateError('There is already a change for this month.');
+      }
+      changes.add(
+        RentChange(
+          next.id,
+          next.date,
+          next.amount,
+          acknowledged: !next.date.isAfter(current),
+        ),
+      );
+    }
+    final revised = lease.copyWith(changes: changes);
+    final dates = {
+      if (old != null) old.date,
+      if (next != null) next.date,
+      ...changes.map((c) => c.date),
+    };
+    if (!dates.any((d) => lease.rate(d) != revised.rate(d))) {
+      throw StateError('Choose a different rent or month.');
+    }
+    for (final p in payments) {
+      final d = DateTime(p.year, p.month);
+      if (lease.rate(d) != revised.rate(d) &&
+          (p.amountPaid > 0 ||
+              p.discount > 0 ||
+              p.settled ||
+              p.status != 'not_paid')) {
+        throw StateError(
+          '${p.month}/${p.year} has a payment, discount or settlement.',
+        );
+      }
+    }
+    for (final d in dates) {
+      if (lease.rate(d) != revised.rate(d) &&
+          advanceCreditEnteringPeriod(
+                lease: lease,
+                monthlyRent: lease.monthlyRent,
+                payments: payments,
+                targetMonth: d.month,
+                targetYear: d.year,
+              ) >
+              0.005) {
+        throw StateError('${d.month}/${d.year} has applied advance credit.');
+      }
+    }
+    return revised;
+  }
+
+  static ({int year, int month}) parseYearMonth(
+    String isoDate,
+    DateTime fallback,
+  ) {
     final parts = isoDate.split('T').first.split('-');
-    final year = parts.length >= 1 ? int.tryParse(parts[0]) ?? fallback.year : fallback.year;
-    final month = parts.length >= 2 ? int.tryParse(parts[1]) ?? fallback.month : fallback.month;
+    final year = parts.isNotEmpty
+        ? int.tryParse(parts[0]) ?? fallback.year
+        : fallback.year;
+    final month = parts.length >= 2
+        ? int.tryParse(parts[1]) ?? fallback.month
+        : fallback.month;
     return (year: year, month: month);
   }
 
@@ -124,7 +221,7 @@ class RentCalculator {
     final total = payments
         .where((p) => p.month == month && p.year == year)
         .fold<double>(0, (s, p) => s + (p.discount > 0 ? p.discount : 0));
-    return total.clamp(0.0, originalRent < 0 ? 0.0 : originalRent).toDouble();
+    return total.clamp(0.0, originalRent < 0 ? 0.0 : originalRent)._rupees;
   }
 
   /// Total cash received for `(month, year)`.
@@ -134,8 +231,13 @@ class RentCalculator {
         .fold<double>(0, (s, p) => s + (p.amountPaid > 0 ? p.amountPaid : 0));
   }
 
+  /// Opening advance rent recorded during tenant move-in (`advanceMonths * monthlyRent`).
+  /// Security deposits remain separate and are never included here.
+  static double openingAdvanceCredit(Lease lease) =>
+      lease.advanceMonths > 0 ? _money(lease.advanceMonths * lease.monthlyRent) : 0.0;
+
   /// Genuine advance credit available going into `(targetYear, targetMonth)` from
-  /// payments made before that period (including pre-lease payments).
+  /// move-in advance rent and payments made before that period.
   static double advanceCreditEnteringPeriod({
     required Lease lease,
     required double monthlyRent,
@@ -143,24 +245,29 @@ class RentCalculator {
     required int targetMonth,
     required int targetYear,
   }) {
-    final start = parseYearMonth(lease.leaseStart, DateTime(targetYear, targetMonth));
+    final start = parseYearMonth(
+      lease.leaseStart,
+      DateTime(targetYear, targetMonth),
+    );
     final monthsBeforeTarget =
         ((targetYear - start.year) * 12) + (targetMonth - start.month);
 
-    double dueBeforeTarget = 0;
+    var carry = openingAdvanceCredit(lease) +
+        payments
+            .where((p) => DateTime(p.year, p.month).isBefore(lease.startMonth))
+            .fold<double>(0, (s, p) => s + p.amountPaid);
     for (int i = 0; i < monthsBeforeTarget; i++) {
-      final y = start.year + ((start.month + i - 1) ~/ 12);
-      final m = ((start.month + i - 1) % 12) + 1;
-      final disc = monthDiscount(payments, m, y, monthlyRent);
-      dueBeforeTarget += (monthlyRent - disc).clamp(0.0, monthlyRent);
+      final d = DateTime(start.year, start.month + i);
+      final rate = lease.rate(d);
+      carry =
+          (carry +
+                  monthPaid(payments, d.month, d.year) +
+                  monthDiscount(payments, d.month, d.year, rate) -
+                  rate)
+              .clamp(0.0, double.infinity)
+              ._rupees;
     }
-
-    final paidBeforeTarget = payments
-        .where((p) => p.year < targetYear || (p.year == targetYear && p.month < targetMonth))
-        .fold<double>(0, (s, p) => s + p.amountPaid);
-
-    final carry = paidBeforeTarget - dueBeforeTarget;
-    return carry > 0 ? carry : 0.0;
+    return carry;
   }
 
   /// Computes the live breakdown for collecting rent for `(payMonth, payYear)`.
@@ -173,9 +280,20 @@ class RentCalculator {
     required double enteredDiscount,
     required double enteredPaid,
   }) {
-    final safeRent = monthlyRent < 0 ? 0.0 : monthlyRent;
-    final alreadyPaid = monthPaid(leasePayments, payMonth, payYear);
-    final previousDiscount = monthDiscount(leasePayments, payMonth, payYear, safeRent);
+    final period = DateTime(payYear, payMonth);
+    final end = DateTime.tryParse(lease.moveOutDate ?? '');
+    final safeRent =
+        period.isBefore(lease.startMonth) ||
+            (end != null && period.isAfter(rentalMonth(end)))
+        ? 0.0
+        : lease.rate(period);
+    final cashReceived = monthPaid(leasePayments, payMonth, payYear);
+    final previousDiscount = monthDiscount(
+      leasePayments,
+      payMonth,
+      payYear,
+      safeRent,
+    );
     final advanceCredit = advanceCreditEnteringPeriod(
       lease: lease,
       monthlyRent: safeRent,
@@ -184,28 +302,38 @@ class RentCalculator {
       targetYear: payYear,
     );
 
+    // Existing rent cash has priority. Excess cash travels forward once,
+    // even when a subsequent month was prepaid before the advance arrived.
+    final alreadyPaid = leasePayments
+        .where((p) => p.month == payMonth && p.year == payYear)
+        .fold<double>(0, (s, p) => s + p.rentCash)
+        .clamp(0.0, safeRent - previousDiscount)
+        ._rupees;
     final maxNewDiscount =
         (safeRent - previousDiscount - alreadyPaid - advanceCredit)
             .clamp(0.0, safeRent)
-            .toDouble();
-    final clampedDiscount =
-        enteredDiscount.clamp(0.0, maxNewDiscount).toDouble();
-    final netRentForPeriod =
-        (safeRent - previousDiscount - clampedDiscount).clamp(0.0, safeRent).toDouble();
+            ._rupees;
+    final clampedDiscount = enteredDiscount.clamp(0.0, maxNewDiscount)._rupees;
+    final netRentForPeriod = (safeRent - previousDiscount - clampedDiscount)
+        .clamp(0.0, safeRent)
+        ._rupees;
     final remainingPayableBeforeEntry =
         (netRentForPeriod - alreadyPaid - advanceCredit)
             .clamp(0.0, double.infinity)
-            .toDouble();
+            ._rupees;
 
     final safePaid = enteredPaid < 0 ? 0.0 : enteredPaid;
-    final remainingBalance =
-        (remainingPayableBeforeEntry - safePaid).clamp(0.0, double.infinity).toDouble();
-    final advancePayment =
-        (safePaid - remainingPayableBeforeEntry).clamp(0.0, double.infinity).toDouble();
+    final remainingBalance = (remainingPayableBeforeEntry - safePaid)
+        .clamp(0.0, double.infinity)
+        ._rupees;
+    final advancePayment = (safePaid - remainingPayableBeforeEntry)
+        .clamp(0.0, double.infinity)
+        ._rupees;
 
     return CollectionPreview(
       originalRent: safeRent,
       alreadyPaid: alreadyPaid,
+      cashReceived: cashReceived,
       previousDiscount: previousDiscount,
       advanceCreditAvailable: advanceCredit,
       maxNewDiscount: maxNewDiscount,
@@ -218,46 +346,66 @@ class RentCalculator {
     );
   }
 
-  /// Computes lease-level pending rent (across completed months) and genuine
-  /// advance credit (excluding cash already covering the current month).
-  static ({double pendingRent, double advanceAmount}) computeLeaseDues({
+  /// Computes lease-level pending rent (across completed billable months) and
+  /// total available advance rent, distinguishing:
+  /// - [pendingRent]: unpaid billable rent across completed months.
+  /// - [prepaidRent]: cash allocated to specific not-yet-billable periods.
+  /// - [unallocatedCredit]: unused move-in prepaid rent + unallocated advance credit.
+  /// - [advanceAmount]: total available advance (`prepaidRent + unallocatedCredit`),
+  ///   excluding discounts and security deposits, without double counting.
+  static ({
+    double pendingRent,
+    double advanceAmount,
+    double prepaidRent,
+    double unallocatedCredit,
+  }) computeLeaseDues({
     required Lease lease,
     required double monthlyRent,
     required List<RentPayment> payments,
     DateTime? asOf,
   }) {
-    final now = asOf ?? DateTime.now();
-    final start = parseYearMonth(lease.leaseStart, now);
-    final monthsBeforeCurrent = ((now.year - start.year) * 12) + (now.month - start.month);
+    final cutoff = asOf ?? indiaNow();
+    final end = DateTime.tryParse(lease.moveOutDate ?? '');
+    final effectiveNow = end != null && end.isBefore(cutoff)
+        ? DateTime(end.year, end.month + 1)
+        : cutoff;
+    final preview = previewTotalOutstanding(
+      lease: lease,
+      monthlyRent: monthlyRent,
+      leasePayments: payments,
+      enteredDiscount: 0,
+      enteredPaid: 0,
+      asOf: cutoff,
+    );
+    final billableCutoff = DateTime(effectiveNow.year, effectiveNow.month);
+    final futureBoundary = billableCutoff.isAfter(lease.startMonth)
+        ? billableCutoff
+        : lease.startMonth;
 
-    double completedDue = 0;
-    for (int i = 0; i < monthsBeforeCurrent; i++) {
-      final y = start.year + ((start.month + i - 1) ~/ 12);
-      final m = ((start.month + i - 1) % 12) + 1;
-      final disc = monthDiscount(payments, m, y, monthlyRent);
-      completedDue += (monthlyRent - disc).clamp(0.0, monthlyRent);
+    // Payments on periods >= futureBoundary are not yet billable and were not
+    // included in preview.existingAdvanceCredit (which covers < futureBoundary).
+    // Only actual cash paid is counted; discounts never inflate advance rent.
+    double prepaidRent = 0;
+    double futureUnallocated = 0;
+    for (final p in payments) {
+      if (p.amountPaid <= 0) continue;
+      final period = DateTime(p.year, p.month);
+      if (period.isBefore(futureBoundary)) continue;
+      if (end != null && period.isAfter(rentalMonth(end))) continue;
+      prepaidRent += p.rentCash;
+      futureUnallocated += p.advance;
     }
+    final cleanPrepaid = prepaidRent._rupees;
+    final cleanUnallocated =
+        (preview.existingAdvanceCredit + futureUnallocated)._rupees;
+    final totalAdvance = (cleanPrepaid + cleanUnallocated)._rupees;
 
-    final totalCollected = payments.fold<double>(0, (s, p) => s + p.amountPaid);
-    final netAfterCompleted = totalCollected - completedDue;
-    if (netAfterCompleted < 0) {
-      return (pendingRent: -netAfterCompleted, advanceAmount: 0.0);
-    }
-
-    // If payments have already been recorded for the current (or future) month,
-    // subtract that month's net obligation so a discounted or full current-month
-    // payment is never misreported as an advance credit.
-    final currentMonthPayments =
-        payments.where((p) => p.year == now.year && p.month == now.month);
-    if (currentMonthPayments.isNotEmpty) {
-      final currentDisc = monthDiscount(payments, now.month, now.year, monthlyRent);
-      final currentNetDue = (monthlyRent - currentDisc).clamp(0.0, monthlyRent);
-      final genuineAdvance =
-          (netAfterCompleted - currentNetDue).clamp(0.0, double.infinity).toDouble();
-      return (pendingRent: 0.0, advanceAmount: genuineAdvance);
-    }
-
-    return (pendingRent: 0.0, advanceAmount: netAfterCompleted);
+    return (
+      pendingRent: preview.totalOutstanding,
+      advanceAmount: totalAdvance,
+      prepaidRent: cleanPrepaid,
+      unallocatedCredit: cleanUnallocated,
+    );
   }
 
   /// Monetary-weighted rent collection progress across completed months up to
@@ -268,14 +416,13 @@ class RentCalculator {
     required List<RentPayment> Function(int leaseId) paymentsForLease,
     DateTime? asOf,
   }) {
-    final now = asOf ?? DateTime.now();
+    final now = asOf ?? indiaNow();
     double totalNetDue = 0;
     double settledNetRent = 0;
     double pendingRent = 0;
 
     for (final lease in activeLeases) {
       if (lease.moveOutDate != null) continue;
-      final monthlyRent = rentForLease(lease);
       final payments = lease.id != null
           ? paymentsForLease(lease.id!)
           : const <RentPayment>[];
@@ -287,15 +434,20 @@ class RentCalculator {
       for (int i = 0; i < monthsBeforeCurrent; i++) {
         final y = start.year + ((start.month + i - 1) ~/ 12);
         final m = ((start.month + i - 1) % 12) + 1;
+        final monthlyRent = lease.rate(DateTime(y, m));
         final disc = monthDiscount(payments, m, y, monthlyRent);
         leaseDue += (monthlyRent - disc).clamp(0.0, monthlyRent);
       }
 
-      final totalCollected = payments.fold<double>(0, (s, p) => s + p.amountPaid);
-      final leasePending =
-          (leaseDue - totalCollected).clamp(0.0, leaseDue).toDouble();
-      final leaseSettled =
-          (leaseDue - leasePending).clamp(0.0, leaseDue).toDouble();
+      final leasePending = computeLeaseDues(
+        lease: lease,
+        monthlyRent: lease.monthlyRent,
+        payments: payments,
+        asOf: now,
+      ).pendingRent;
+      final leaseSettled = (leaseDue - leasePending)
+          .clamp(0.0, leaseDue)
+          ._rupees;
 
       totalNetDue += leaseDue;
       settledNetRent += leaseSettled;
@@ -325,34 +477,44 @@ class RentCalculator {
     required double enteredPaid,
     DateTime? asOf,
   }) {
-    final now = asOf ?? DateTime.now();
-    final safeRent = monthlyRent < 0 ? 0.0 : monthlyRent;
+    final cutoff = asOf ?? indiaNow();
+    final end = DateTime.tryParse(lease.moveOutDate ?? '');
+    final now = end != null && end.isBefore(cutoff)
+        ? DateTime(end.year, end.month + 1)
+        : cutoff;
+    final safeRent = lease.rate(now);
     final start = parseYearMonth(lease.leaseStart, now);
     final monthsBeforeCurrent =
         ((now.year - start.year) * 12) + (now.month - start.month);
 
-    // Pre-lease payments carry forward as initial credit.
-    double carryCredit = leasePayments
-        .where(
-          (p) =>
-              p.year < start.year ||
-              (p.year == start.year && p.month < start.month),
-        )
-        .fold<double>(0, (s, p) => s + p.amountPaid);
+    // Move-in advance rent and pre-lease payments carry forward as initial credit.
+    double carryCredit = openingAdvanceCredit(lease) +
+        leasePayments
+            .where(
+              (p) =>
+                  p.year < start.year ||
+                  (p.year == start.year && p.month < start.month),
+            )
+            .fold<double>(0, (s, p) => s + p.amountPaid);
 
     final unpaidPeriods = <PeriodAllocation>[];
     double existingDiscounts = 0;
 
     for (int i = 0; i < monthsBeforeCurrent; i++) {
-      final y = start.year + ((start.month + i - 1) ~/ 12);
-      final m = ((start.month + i - 1) % 12) + 1;
-      final prevDisc = monthDiscount(leasePayments, m, y, safeRent);
+      final d = DateTime(start.year, start.month + i);
+      final y = d.year, m = d.month;
+      final periodRent = lease.rate(d);
+      final prevDisc = monthDiscount(leasePayments, m, y, periodRent);
       final prevPaid = monthPaid(leasePayments, m, y);
-      final netMonthDue = (safeRent - prevDisc).clamp(0.0, safeRent).toDouble();
+      final netMonthDue = (periodRent - prevDisc)
+          .clamp(0.0, periodRent)
+          ._rupees;
       final avail = prevPaid + carryCredit;
-      final creditApplied = carryCredit > netMonthDue ? netMonthDue : carryCredit;
-      final unpaid = (netMonthDue - avail).clamp(0.0, netMonthDue).toDouble();
-      carryCredit = (avail - netMonthDue).clamp(0.0, double.infinity).toDouble();
+      final creditApplied = carryCredit
+          .clamp(0.0, (netMonthDue - prevPaid).clamp(0.0, netMonthDue))
+          ._rupees;
+      final unpaid = (netMonthDue - avail).clamp(0.0, netMonthDue)._rupees;
+      carryCredit = (avail - netMonthDue).clamp(0.0, double.infinity)._rupees;
 
       if (unpaid > 0.005) {
         existingDiscounts += prevDisc;
@@ -360,7 +522,7 @@ class RentCalculator {
           PeriodAllocation(
             month: m,
             year: y,
-            originalRent: safeRent,
+            originalRent: periodRent,
             previousPaid: prevPaid,
             previousDiscount: prevDisc,
             advanceCreditApplied: creditApplied,
@@ -373,33 +535,40 @@ class RentCalculator {
       }
     }
 
-    final totalOutstanding = unpaidPeriods.fold<double>(
-      0,
-      (s, p) => s + p.netPayable,
+    final totalOutstanding = _money(
+      unpaidPeriods.fold<double>(0, (s, p) => s + p.netPayable),
     );
-    final clampedDiscount =
-        enteredDiscount.clamp(0.0, totalOutstanding).toDouble();
-    final netPayable =
-        (totalOutstanding - clampedDiscount).clamp(0.0, double.infinity).toDouble();
+    final clampedDiscount = enteredDiscount
+        .clamp(0.0, totalOutstanding)
+        ._rupees;
+    final netPayable = (totalOutstanding - clampedDiscount)
+        .clamp(0.0, double.infinity)
+        ._rupees;
     final safePaid = enteredPaid < 0 ? 0.0 : enteredPaid;
-    final remainingOutstanding =
-        (netPayable - safePaid).clamp(0.0, double.infinity).toDouble();
-    final genuineAdvance =
-        (safePaid - netPayable).clamp(0.0, double.infinity).toDouble();
+    final remainingOutstanding = (netPayable - safePaid)
+        .clamp(0.0, double.infinity)
+        ._rupees;
+    final genuineAdvance = (safePaid - netPayable)
+        .clamp(0.0, double.infinity)
+        ._rupees;
 
     // Allocate discount & cash chronologically (oldest unpaid month first).
     double remDiscount = clampedDiscount;
     double remCash = safePaid;
     final allocations = <PeriodAllocation>[];
     for (final slot in unpaidPeriods) {
-      final discHere = remDiscount > slot.netPayable ? slot.netPayable : remDiscount;
-      remDiscount -= discHere;
-      final payableHere =
-          (slot.netPayable - discHere).clamp(0.0, double.infinity).toDouble();
+      final discHere = remDiscount > slot.netPayable
+          ? slot.netPayable
+          : remDiscount;
+      remDiscount = _money(remDiscount - discHere);
+      final payableHere = (slot.netPayable - discHere)
+          .clamp(0.0, double.infinity)
+          ._rupees;
       final paidHere = remCash > payableHere ? payableHere : remCash;
-      remCash -= paidHere;
-      final remHere =
-          (payableHere - paidHere).clamp(0.0, double.infinity).toDouble();
+      remCash = _money(remCash - paidHere);
+      final remHere = (payableHere - paidHere)
+          .clamp(0.0, double.infinity)
+          ._rupees;
 
       allocations.add(
         PeriodAllocation(
@@ -434,4 +603,11 @@ class RentCalculator {
       allocations: allocations,
     );
   }
+}
+
+double _money(num value) =>
+    value.isFinite ? (value * 100).roundToDouble() / 100 : value.toDouble();
+
+extension on num {
+  double get _rupees => _money(this);
 }

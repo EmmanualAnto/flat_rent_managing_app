@@ -9,6 +9,13 @@ import '../services/api_service.dart';
 import '../services/data_store.dart';
 import '../utils/rent_calculator.dart';
 
+class PaymentReview extends CrudFailure {
+  const PaymentReview()
+    : super(
+        'Payment details changed. Review the refreshed balance before continuing.',
+      );
+}
+
 class CrudFailure implements Exception {
   final String message;
   const CrudFailure(this.message);
@@ -42,14 +49,13 @@ class AppProvider extends ChangeNotifier {
   final DataStore _store;
 
   AppProvider({ApiService? api, DataStore? store})
-      : _api = api ?? ApiService(),
-        _store = store ?? DataStore();
+    : _api = api ?? ApiService(),
+      _store = store ?? DataStore();
 
   bool _loading = true;
   bool _refreshing = false;
   bool _isOnline = true;
   bool _hydrated = false;
-  bool _syncing = false;
   bool _disposed = false;
   int _writeVersion = 0;
   String? _sessionKey;
@@ -84,7 +90,6 @@ class AppProvider extends ChangeNotifier {
   final Map<int, List<Lease>> _leasesByFlat = {};
   final Map<int, List<Lease>> _leasesByTenant = {};
   final Map<int, List<RentPayment>> _paymentsByLease = {};
-  final Map<int, ({double pendingRent, double advanceAmount})> _duesCache = {};
 
   bool get loading => _loading;
   bool get refreshing => _refreshing;
@@ -98,20 +103,27 @@ class AppProvider extends ChangeNotifier {
   List<RentPayment> get payments => UnmodifiableListView(_payments);
   List<dynamic> get dueSummary => _dueSummary;
   Map<String, dynamic> get occupancy => _occupancy;
-  List<Map<String, dynamic>> get amenitiesCatalog => UnmodifiableListView(_amenitiesCatalog);
+  List<Map<String, dynamic>> get amenitiesCatalog =>
+      UnmodifiableListView(_amenitiesCatalog);
 
   int get totalBuildings => _buildings.length;
   int get totalFlats => _flats.length;
   int get occupiedFlats => _flats.where((f) => f.status == 'occupied').length;
   int get vacantFlats => _flats.where((f) => f.status == 'vacant').length;
-  double get totalMonthlyRent => _leases.fold<double>(0, (s, l) => s + rentFor(l));
+  double get totalMonthlyRent =>
+      _activeLeaseByFlat.values.fold<double>(0, (s, l) => s + rentFor(l));
   double get pendingRent {
     double total = 0;
-    for (var d in _dueSummary) { total += (d['dueAmount'] as num?)?.toDouble() ?? 0; }
+    for (var d in _dueSummary) {
+      total += (d['dueAmount'] as num?)?.toDouble() ?? 0;
+    }
     return total;
   }
 
-  void clearError() { _error = null; notifyListeners(); }
+  void clearError() {
+    _error = null;
+    notifyListeners();
+  }
 
   void _reindex() {
     _buildingById.clear();
@@ -122,7 +134,6 @@ class AppProvider extends ChangeNotifier {
     _leasesByFlat.clear();
     _leasesByTenant.clear();
     _paymentsByLease.clear();
-    _duesCache.clear();
     for (final b in _buildings) {
       if (b.id != null) _buildingById[b.id!] = b;
     }
@@ -167,7 +178,11 @@ class AppProvider extends ChangeNotifier {
   DeletionCheck checkBuildingDeletion(int buildingId) {
     final bFlats = _flats.where((f) => f.buildingId == buildingId).toList();
     final occupied = bFlats
-        .where((f) => f.status == 'occupied' || (f.id != null && _activeLeaseByFlat.containsKey(f.id!)))
+        .where(
+          (f) =>
+              f.status == 'occupied' ||
+              (f.id != null && _activeLeaseByFlat.containsKey(f.id!)),
+        )
         .length;
     final bLeases = <Lease>[
       for (final f in bFlats)
@@ -221,7 +236,8 @@ class AppProvider extends ChangeNotifier {
   DeletionCheck checkFlatDeletion(int flatId) {
     final flat = _flatById[flatId];
     final fLeases = getLeasesByFlat(flatId);
-    final hasActive = flat?.status == 'occupied' ||
+    final hasActive =
+        flat?.status == 'occupied' ||
         _activeLeaseByFlat.containsKey(flatId) ||
         fLeases.any((l) => l.moveOutDate == null);
     final fPayments = <RentPayment>[
@@ -231,7 +247,8 @@ class AppProvider extends ChangeNotifier {
     if (hasActive) {
       return DeletionCheck(
         allowed: false,
-        reason: 'This flat is occupied. Move out the active tenant before deleting the flat.',
+        reason:
+            'This flat is occupied. Move out the active tenant before deleting the flat.',
         hasActiveLease: true,
         leaseCount: fLeases.length,
         paymentCount: fPayments.length,
@@ -294,43 +311,6 @@ class AppProvider extends ChangeNotifier {
     return const DeletionCheck(allowed: true);
   }
 
-  Future<void> _syncPendingOps() async {
-    if (_syncing) return;
-    _syncing = true;
-    try {
-      final ops = await _store.getPendingOps();
-      if (ops.isEmpty) return;
-      final succeeded = <int>[];
-      for (int i = 0; i < ops.length; i++) {
-        try {
-          final op = ops[i];
-          final data = op['data'] as Map<String, dynamic>;
-          switch ('${op['action']}_${op['table']}') {
-            case 'insert_building': await _api.createBuilding(Building.fromMap(data)); break;
-            case 'update_building': await _api.updateBuilding(Building.fromMap(data)); break;
-            case 'delete_building': await _api.deleteBuilding(data['id'] as int); break;
-            case 'insert_flat': await _api.createFlat(Flat.fromMap(data)); break;
-            case 'update_flat': await _api.updateFlat(Flat.fromMap(data)); break;
-            case 'delete_flat': await _api.deleteFlat(data['id'] as int); break;
-            case 'insert_tenant': await _api.createTenant(Tenant.fromMap(data)); break;
-            case 'update_tenant': await _api.updateTenant(Tenant.fromMap(data)); break;
-            case 'delete_tenant': await _api.deleteTenant(data['id'] as int); break;
-            case 'insert_lease': await _api.createLease(Lease.fromMap(data)); break;
-            case 'update_lease': await _api.updateLease(Lease.fromMap(data)); break;
-            case 'moveOut_lease': await _api.moveOut(data['id'] as int, data['moveOutDate'] as String); break;
-            case 'insert_payment': await _api.createPayment(RentPayment.fromMap(data)); break;
-          }
-          succeeded.add(i);
-        } catch (_) {}
-      }
-      for (final idx in succeeded.reversed) {
-        await _store.removePendingOp(idx);
-      }
-    } finally {
-      _syncing = false;
-    }
-  }
-
   /// Loads local cache first (so the UI paints instantly) and then refreshes
   /// from the server. Network calls are made in parallel.
   Future<void> loadAll() {
@@ -366,12 +346,21 @@ class AppProvider extends ChangeNotifier {
   Future<void> _load() async {
     if (!_hydrated) {
       // Show cached data immediately instead of a blocking spinner.
-      if (_buildings.isEmpty && _flats.isEmpty && _tenants.isEmpty && _leases.isEmpty && _payments.isEmpty) {
+      if (_buildings.isEmpty &&
+          _flats.isEmpty &&
+          _tenants.isEmpty &&
+          _leases.isEmpty &&
+          _payments.isEmpty) {
         _loading = true;
         notifyListeners();
       }
       await _hydrate();
-      final hasData = _buildings.isNotEmpty || _flats.isNotEmpty || _tenants.isNotEmpty || _leases.isNotEmpty || _payments.isNotEmpty;
+      final hasData =
+          _buildings.isNotEmpty ||
+          _flats.isNotEmpty ||
+          _tenants.isNotEmpty ||
+          _leases.isNotEmpty ||
+          _payments.isNotEmpty;
       _loading = !hasData;
       notifyListeners();
     }
@@ -386,7 +375,9 @@ class AppProvider extends ChangeNotifier {
         _tenants = List<Tenant>.from(await _store.getTenants());
         _leases = List<Lease>.from(await _store.getLeases());
         _payments = List<RentPayment>.from(await _store.getPayments());
-        _amenitiesCatalog = List<Map<String, dynamic>>.from(await _store.getAmenitiesCatalog());
+        _amenitiesCatalog = List<Map<String, dynamic>>.from(
+          await _store.getAmenitiesCatalog(),
+        );
         _reindex();
         _writeVersion++;
         _dueSummary = _computeDueLocally();
@@ -446,9 +437,11 @@ class AppProvider extends ChangeNotifier {
       _isOnline = true;
       _error = null;
 
-      // Mirror to disk without blocking the UI.
-      unawaited(_store.saveAllFromApi(_buildings, _flats, _tenants, _leases, _payments));
-      unawaited(_syncPendingOps());
+      // Mirror to disk without blocking the UI, and never replay stale offline ops into live Supabase.
+      unawaited(
+        _store.saveAllFromApi(_buildings, _flats, _tenants, _leases, _payments),
+      );
+      unawaited(_store.clearPendingOps());
     } catch (_) {
       if (!_hydrated) await _hydrate();
       _isOnline = false;
@@ -470,12 +463,22 @@ class AppProvider extends ChangeNotifier {
       final tenants = await _store.getTenants();
       final leases = await _store.getLeases();
       final payments = await _store.getPayments();
-      if (_buildings.isEmpty && buildings.isNotEmpty) _buildings = List<Building>.from(buildings);
+      if (_buildings.isEmpty && buildings.isNotEmpty) {
+        _buildings = List<Building>.from(buildings);
+      }
       if (_flats.isEmpty && flats.isNotEmpty) _flats = List<Flat>.from(flats);
-      if (_tenants.isEmpty && tenants.isNotEmpty) _tenants = List<Tenant>.from(tenants);
-      if (_leases.isEmpty && leases.isNotEmpty) _leases = List<Lease>.from(leases);
-      if (_payments.isEmpty && payments.isNotEmpty) _payments = List<RentPayment>.from(payments);
-      _amenitiesCatalog = List<Map<String, dynamic>>.from(await _store.getAmenitiesCatalog());
+      if (_tenants.isEmpty && tenants.isNotEmpty) {
+        _tenants = List<Tenant>.from(tenants);
+      }
+      if (_leases.isEmpty && leases.isNotEmpty) {
+        _leases = List<Lease>.from(leases);
+      }
+      if (_payments.isEmpty && payments.isNotEmpty) {
+        _payments = List<RentPayment>.from(payments);
+      }
+      _amenitiesCatalog = List<Map<String, dynamic>>.from(
+        await _store.getAmenitiesCatalog(),
+      );
       _reindex();
       _dueSummary = _computeDueLocally();
       _occupancy = {
@@ -487,7 +490,13 @@ class AppProvider extends ChangeNotifier {
   }
 
   Future<void> _mirror() async {
-    await _store.saveAllFromApi(_buildings, _flats, _tenants, _leases, _payments);
+    await _store.saveAllFromApi(
+      _buildings,
+      _flats,
+      _tenants,
+      _leases,
+      _payments,
+    );
   }
 
   void _applyCommitState(void Function() change) {
@@ -514,37 +523,26 @@ class AppProvider extends ChangeNotifier {
   }
 
   Flat _flatWithBuildingName(Flat f, String? buildingName) => Flat(
-        id: f.id,
-        buildingId: f.buildingId,
-        flatNumber: f.flatNumber,
-        floor: f.floor,
-        monthlyRent: f.monthlyRent,
-        status: f.status,
-        buildingName: buildingName ?? f.buildingName,
-        tenant: f.tenant,
-      );
+    id: f.id,
+    buildingId: f.buildingId,
+    flatNumber: f.flatNumber,
+    floor: f.floor,
+    monthlyRent: f.monthlyRent,
+    status: f.status,
+    buildingName: buildingName ?? f.buildingName,
+    tenant: f.tenant,
+  );
 
   Flat _flatWithStatus(Flat f, String status) => Flat(
-        id: f.id,
-        buildingId: f.buildingId,
-        flatNumber: f.flatNumber,
-        floor: f.floor,
-        monthlyRent: f.monthlyRent,
-        status: status,
-        buildingName: f.buildingName,
-        tenant: f.tenant,
-      );
-
-  Flat _flatWithRent(Flat f, double monthlyRent) => Flat(
-        id: f.id,
-        buildingId: f.buildingId,
-        flatNumber: f.flatNumber,
-        floor: f.floor,
-        monthlyRent: monthlyRent,
-        status: f.status,
-        buildingName: f.buildingName,
-        tenant: f.tenant,
-      );
+    id: f.id,
+    buildingId: f.buildingId,
+    flatNumber: f.flatNumber,
+    floor: f.floor,
+    monthlyRent: f.monthlyRent,
+    status: status,
+    buildingName: f.buildingName,
+    tenant: f.tenant,
+  );
 
   // --- Buildings ---
   Future<Building> addBuilding(Building b) async {
@@ -579,14 +577,21 @@ class AppProvider extends ChangeNotifier {
       }
     }
     await _commitAndPersist(() {
-      _buildings = [for (final x in _buildings) if (x.id == saved.id) saved else x];
+      _buildings = [
+        for (final x in _buildings)
+          if (x.id == saved.id) saved else x,
+      ];
       _flats = [
         for (final f in _flats)
-          if (f.buildingId == saved.id) _flatWithBuildingName(f, saved.buildingName) else f,
+          if (f.buildingId == saved.id)
+            _flatWithBuildingName(f, saved.buildingName)
+          else
+            f,
       ];
       _leases = [
         for (final l in _leases)
-          if (l.buildingId == saved.id || _flatById[l.flatId]?.buildingId == saved.id)
+          if (l.buildingId == saved.id ||
+              _flatById[l.flatId]?.buildingId == saved.id)
             l.copyWith(buildingName: saved.buildingName)
           else
             l,
@@ -595,7 +600,9 @@ class AppProvider extends ChangeNotifier {
         for (final p in _payments)
           if (p.buildingId == saved.id ||
               _leaseById[p.leaseId]?.buildingId == saved.id ||
-              _flatById[p.flatId ?? _leaseById[p.leaseId]?.flatId]?.buildingId == saved.id)
+              _flatById[p.flatId ?? _leaseById[p.leaseId]?.flatId]
+                      ?.buildingId ==
+                  saved.id)
             p.copyWith(buildingName: saved.buildingName)
           else
             p,
@@ -628,7 +635,8 @@ class AppProvider extends ChangeNotifier {
 
   // --- Flats ---
   Future<Flat> addFlat(Flat f) async {
-    final buildingName = f.buildingName ?? _buildingById[f.buildingId]?.buildingName;
+    final buildingName =
+        f.buildingName ?? _buildingById[f.buildingId]?.buildingName;
     final Flat saved;
     if (AppConfig.isDemoMode) {
       final inserted = await _store.insertFlat(f);
@@ -637,7 +645,10 @@ class AppProvider extends ChangeNotifier {
     } else {
       try {
         final created = await _api.createFlat(f);
-        saved = _flatWithBuildingName(created, created.buildingName ?? buildingName);
+        saved = _flatWithBuildingName(
+          created,
+          created.buildingName ?? buildingName,
+        );
         _isOnline = true;
       } catch (e) {
         throw CrudFailure(_friendlyCrudError('add flat', e));
@@ -650,11 +661,11 @@ class AppProvider extends ChangeNotifier {
   Future<Flat> updateFlat(Flat f) async {
     final existing = f.id != null ? _flatById[f.id!] : null;
     final buildingName =
-        _buildingById[f.buildingId]?.buildingName ?? f.buildingName ?? existing?.buildingName;
-    final activeLease = f.id != null ? _activeLeaseByFlat[f.id!] : null;
+        _buildingById[f.buildingId]?.buildingName ??
+        f.buildingName ??
+        existing?.buildingName;
 
     final Flat saved;
-    Lease? updatedActiveLease = activeLease;
     if (AppConfig.isDemoMode) {
       saved = _flatWithBuildingName(
         Flat(
@@ -662,7 +673,7 @@ class AppProvider extends ChangeNotifier {
           buildingId: f.buildingId,
           flatNumber: f.flatNumber,
           floor: f.floor,
-          monthlyRent: f.monthlyRent,
+          monthlyRent: existing?.monthlyRent ?? 0,
           status: f.status,
           buildingName: buildingName,
           tenant: f.tenant ?? existing?.tenant,
@@ -670,10 +681,6 @@ class AppProvider extends ChangeNotifier {
         buildingName,
       );
       await _store.updateFlat(saved);
-      if (activeLease != null && activeLease.monthlyRent != saved.monthlyRent) {
-        updatedActiveLease = activeLease.copyWith(monthlyRent: saved.monthlyRent);
-        await _store.updateLease(updatedActiveLease);
-      }
       _isOnline = true;
     } else {
       try {
@@ -688,10 +695,6 @@ class AppProvider extends ChangeNotifier {
           buildingName: remoteSaved.buildingName ?? buildingName,
           tenant: remoteSaved.tenant ?? f.tenant ?? existing?.tenant,
         );
-        if (activeLease?.id != null && activeLease!.monthlyRent != saved.monthlyRent) {
-          final remoteLease = await _api.updateLeaseRent(activeLease.id!, saved.monthlyRent);
-          updatedActiveLease = activeLease.copyWith(monthlyRent: remoteLease.monthlyRent);
-        }
         _isOnline = true;
       } catch (e) {
         throw CrudFailure(_friendlyCrudError('update flat', e));
@@ -699,7 +702,10 @@ class AppProvider extends ChangeNotifier {
     }
 
     await _commitAndPersist(() {
-      _flats = [for (final x in _flats) if (x.id == saved.id) saved else x];
+      _flats = [
+        for (final x in _flats)
+          if (x.id == saved.id) saved else x,
+      ];
       _leases = [
         for (final l in _leases)
           if (l.flatId == saved.id)
@@ -707,9 +713,6 @@ class AppProvider extends ChangeNotifier {
               flatNumber: saved.flatNumber,
               buildingId: saved.buildingId,
               buildingName: saved.buildingName,
-              monthlyRent: (updatedActiveLease != null && l.id == updatedActiveLease.id)
-                  ? updatedActiveLease.monthlyRent
-                  : l.monthlyRent,
             )
           else
             l,
@@ -745,7 +748,9 @@ class AppProvider extends ChangeNotifier {
         throw CrudFailure(_friendlyCrudError('delete flat', e));
       }
     }
-    await _commitAndPersist(() => _flats = _flats.where((f) => f.id != id).toList());
+    await _commitAndPersist(
+      () => _flats = _flats.where((f) => f.id != id).toList(),
+    );
   }
 
   // --- Tenants ---
@@ -781,7 +786,10 @@ class AppProvider extends ChangeNotifier {
       }
     }
     await _commitAndPersist(() {
-      _tenants = [for (final x in _tenants) if (x.id == saved.id) saved else x];
+      _tenants = [
+        for (final x in _tenants)
+          if (x.id == saved.id) saved else x,
+      ];
       _leases = [
         for (final l in _leases)
           if (l.tenantId == saved.id)
@@ -795,7 +803,8 @@ class AppProvider extends ChangeNotifier {
       ];
       _payments = [
         for (final p in _payments)
-          if (p.tenantId == saved.id || _leaseById[p.leaseId]?.tenantId == saved.id)
+          if (p.tenantId == saved.id ||
+              _leaseById[p.leaseId]?.tenantId == saved.id)
             p.copyWith(tenantName: saved.name)
           else
             p,
@@ -820,28 +829,40 @@ class AppProvider extends ChangeNotifier {
         throw CrudFailure(_friendlyCrudError('delete tenant', e));
       }
     }
-    await _commitAndPersist(() => _tenants = _tenants.where((t) => t.id != id).toList());
+    await _commitAndPersist(
+      () => _tenants = _tenants.where((t) => t.id != id).toList(),
+    );
   }
 
   Future<Lease> updateLease(Lease l) async {
     if (l.moveOutDate != null) {
-      throw const CrudFailure('Historical moved-out leases cannot be modified.');
+      throw const CrudFailure(
+        'Historical moved-out leases cannot be modified.',
+      );
     }
     final Lease saved;
-    final flat = _flatById[l.flatId];
+    final before = getLease(l.id!);
+    if (before == null ||
+        before.moveOutDate != null ||
+        before.monthlyRent != l.monthlyRent ||
+        before.flatId != l.flatId ||
+        before.tenantId != l.tenantId ||
+        ((before.leaseStart != l.leaseStart ||
+                before.advanceMonths != l.advanceMonths) &&
+            (before.changes.isNotEmpty ||
+                getPaymentsByLease(l.id!).isNotEmpty))) {
+      throw const CrudFailure(
+        'Cannot alter a financial agreement. Use Change Rent.',
+      );
+    }
+    l = l.copyWith(changes: before.changes);
     if (AppConfig.isDemoMode) {
       await _store.updateLease(l);
-      if (flat != null && flat.monthlyRent != l.monthlyRent) {
-        await _store.updateFlat(_flatWithRent(flat, l.monthlyRent));
-      }
       saved = l;
       _isOnline = true;
     } else {
       try {
         saved = await _api.updateLease(l);
-        if (flat != null && flat.monthlyRent != saved.monthlyRent) {
-          await _api.updateFlat(_flatWithRent(flat, saved.monthlyRent));
-        }
         _isOnline = true;
       } catch (e) {
         throw CrudFailure(_friendlyCrudError('update lease', e));
@@ -849,13 +870,10 @@ class AppProvider extends ChangeNotifier {
     }
     final enriched = _enrichLease(saved);
     await _commitAndPersist(() {
-      _leases = [for (final x in _leases) if (x.id == enriched.id) enriched else x];
-      if (flat != null && flat.monthlyRent != enriched.monthlyRent) {
-        _flats = [
-          for (final x in _flats)
-            if (x.id == flat.id) _flatWithRent(x, enriched.monthlyRent) else x,
-        ];
-      }
+      _leases = [
+        for (final x in _leases)
+          if (x.id == enriched.id) enriched else x,
+      ];
     });
     return enriched;
   }
@@ -867,10 +885,18 @@ class AppProvider extends ChangeNotifier {
         ? _buildingById[flat.buildingId]
         : (l.buildingId != null ? _buildingById[l.buildingId!] : null);
     return l.copyWith(
-      tenantName: (l.tenantName == null || l.tenantName!.isEmpty) ? tenant?.name : l.tenantName,
-      tenantPhone: (l.tenantPhone == null || l.tenantPhone!.isEmpty) ? tenant?.phone : l.tenantPhone,
-      tenantAddress: (l.tenantAddress == null || l.tenantAddress!.isEmpty) ? tenant?.address : l.tenantAddress,
-      flatNumber: (l.flatNumber == null || l.flatNumber!.isEmpty) ? flat?.flatNumber : l.flatNumber,
+      tenantName: (l.tenantName == null || l.tenantName!.isEmpty)
+          ? tenant?.name
+          : l.tenantName,
+      tenantPhone: (l.tenantPhone == null || l.tenantPhone!.isEmpty)
+          ? tenant?.phone
+          : l.tenantPhone,
+      tenantAddress: (l.tenantAddress == null || l.tenantAddress!.isEmpty)
+          ? tenant?.address
+          : l.tenantAddress,
+      flatNumber: (l.flatNumber == null || l.flatNumber!.isEmpty)
+          ? flat?.flatNumber
+          : l.flatNumber,
       buildingId: l.buildingId ?? flat?.buildingId ?? building?.id,
       buildingName: (l.buildingName == null || l.buildingName!.isEmpty)
           ? (building?.buildingName ?? flat?.buildingName)
@@ -897,13 +923,18 @@ class AppProvider extends ChangeNotifier {
           ? (flat?.flatNumber ?? lease?.flatNumber)
           : p.flatNumber,
       buildingName: (p.buildingName == null || p.buildingName!.isEmpty)
-          ? (building?.buildingName ?? lease?.buildingName ?? flat?.buildingName)
+          ? (building?.buildingName ??
+                lease?.buildingName ??
+                flat?.buildingName)
           : p.buildingName,
     );
   }
 
   // --- Leases ---
   Future<Lease> createLease(Lease l) async {
+    if (!validRent(l.monthlyRent) || l.changes.isNotEmpty) {
+      throw const CrudFailure('Enter a valid agreed rent');
+    }
     Lease result;
     if (AppConfig.isDemoMode) {
       result = await _store.insertLease(l);
@@ -914,7 +945,7 @@ class AppProvider extends ChangeNotifier {
         _isOnline = true;
       } catch (_) {
         _isOnline = false;
-        result = await _store.insertLease(l);
+        throw const CrudFailure('Could not save lease. Refresh and retry.');
       }
     }
     final enriched = _enrichLease(result);
@@ -949,14 +980,18 @@ class AppProvider extends ChangeNotifier {
         _isOnline = true;
       } catch (_) {
         _isOnline = false;
-        await _store.moveOutLease(leaseId, date);
-        updated = _buildLocalMovedOutLease(leaseId, date);
+        throw const CrudFailure('Could not save move-out. Refresh and retry.');
       }
     }
-    final result = updated != null ? _enrichLease(updated) : null;
+    final result = updated != null
+        ? _enrichLease(updated.copyWith(changes: getLease(leaseId)?.changes))
+        : null;
     _commit(() {
       if (result != null) {
-        _leases = [for (final l in _leases) if (l.id == leaseId) result else l];
+        _leases = [
+          for (final l in _leases)
+            if (l.id == leaseId) result else l,
+        ];
         final fi = _flats.indexWhere((f) => f.id == result.flatId);
         if (fi != -1) _flats[fi] = _flatWithStatus(_flats[fi], 'vacant');
       }
@@ -964,58 +999,284 @@ class AppProvider extends ChangeNotifier {
   }
 
   // --- Payments ---
-  Future<RentPayment> addPayment(RentPayment p) async {
-    RentPayment saved;
-    if (AppConfig.isDemoMode) {
-      saved = await _store.insertPayment(p);
-      _isOnline = true;
-    } else {
-      try {
-        saved = await _api.createPayment(p);
-        _isOnline = true;
-      } catch (_) {
-        _isOnline = false;
-        saved = await _store.insertPayment(p);
-      }
+
+  bool _savingFinance = false;
+  Future<T> _financialWrite<T>(Future<T> Function() save) async {
+    if (_savingFinance) throw const CrudFailure('Another save is in progress.');
+    _savingFinance = true;
+    try {
+      return await save();
+    } finally {
+      _savingFinance = false;
     }
-    final enriched = _enrichPayment(saved);
-    _commit(() => _payments = [..._payments, enriched]);
-    return enriched;
   }
 
-  Future<List<RentPayment>> addPaymentsBatch(List<RentPayment> batch) async {
-    if (batch.isEmpty) return const [];
-    if (batch.length == 1) {
-      return [await addPayment(batch.first)];
-    }
+  bool _samePaymentPayload(
+    RentPayment existing,
+    RentPayment candidate,
+    Lease lease,
+  ) {
+    final existingAdv = existing.advanceCredit ?? 0;
+    final candidateAdv = candidate.advanceCredit ?? 0;
+    final expectedRent =
+        candidate.monthlyRent ??
+        lease.rate(DateTime(candidate.year, candidate.month));
+    return existing.leaseId == candidate.leaseId &&
+        existing.month == candidate.month &&
+        existing.year == candidate.year &&
+        existing.paymentDate == candidate.paymentDate &&
+        existing.paymentMethod == candidate.paymentMethod &&
+        existing.monthlyRent != null &&
+        (existing.monthlyRent! - expectedRent).abs() < 0.005 &&
+        (existing.amount - candidate.amount).abs() < 0.005 &&
+        (existing.amountPaid - candidate.amountPaid).abs() < 0.005 &&
+        (existing.discount - candidate.discount).abs() < 0.005 &&
+        (existingAdv - candidateAdv).abs() < 0.005 &&
+        (existing.balance - candidate.balance).abs() < 0.005;
+  }
 
-    final savedList = <RentPayment>[];
+  /// Checks whether any request keys in [batch] already exist in [existing].
+  /// Returns the existing rows ONLY when every item has a unique key matching
+  /// an existing row's complete financial payload; throws [CrudFailure] on
+  /// partial, duplicate, or payload-mismatched reuse.
+  List<RentPayment>? _recoverByPaymentKey(
+    List<RentPayment> existing,
+    List<RentPayment> batch,
+    Lease lease,
+  ) {
+    final byKey = <String, RentPayment>{
+      for (final p in existing)
+        if (p.paymentKey != null) p.paymentKey!: p,
+    };
+    final matched = <RentPayment>[];
+    final seenKeys = <String>{};
+    var foundAny = false;
     for (final item in batch) {
-      RentPayment saved;
-      if (AppConfig.isDemoMode) {
-        saved = await _store.insertPayment(item);
-        _isOnline = true;
-      } else {
-        try {
-          saved = await _api.createPayment(item);
-          _isOnline = true;
-        } catch (e) {
-          if (savedList.isNotEmpty) {
-            final partialEnriched = savedList.map(_enrichPayment).toList();
-            await _commitAndPersist(
-              () => _payments = [..._payments, ...partialEnriched],
-            );
-          }
-          throw CrudFailure(_friendlyCrudError('record payment', e));
-        }
+      final k = item.paymentKey;
+      if (k == null) continue;
+      if (!seenKeys.add(k)) {
+        throw const CrudFailure(
+          'Payment request key already used for a different payment.',
+        );
       }
-      savedList.add(saved);
+      final prev = byKey[k];
+      if (prev != null) {
+        foundAny = true;
+        if (!_samePaymentPayload(prev, item, lease)) {
+          throw const CrudFailure(
+            'Payment request key already used for a different payment.',
+          );
+        }
+        matched.add(prev);
+      }
     }
-
-    final enriched = savedList.map(_enrichPayment).toList();
-    await _commitAndPersist(() => _payments = [..._payments, ...enriched]);
-    return enriched;
+    if (!foundAny) return null;
+    if (matched.length != batch.length) {
+      throw const CrudFailure(
+        'Payment request key already used for a different payment.',
+      );
+    }
+    return matched;
   }
+
+  Future<RentPayment> addPayment(RentPayment p) async =>
+      (await addPaymentsBatch([p])).single;
+  Future<List<RentPayment>> addPaymentsBatch(
+    List<RentPayment> batch,
+  ) => _financialWrite(() async {
+    if (batch.isEmpty) return <RentPayment>[];
+    final l = getLease(batch.first.leaseId)!;
+    final previous = getPaymentsByLease(l.id!);
+    final localRecovered = _recoverByPaymentKey(_payments, batch, l);
+    if (localRecovered != null) {
+      return localRecovered.map(_enrichPayment).toList();
+    }
+    final rows = <RentPayment>[];
+    final keys = _payments.map((p) => p.paymentKey).whereType<String>().toSet();
+    DateTime? lastPeriod;
+    var seq = _payments.fold<int>(0, (n, p) => (p.id ?? 0) > n ? p.id! : n);
+    for (final p in batch) {
+      final rate = l.rate(DateTime(p.year, p.month));
+      if (p.leaseId != l.id ||
+          (p.monthlyRent != null && p.monthlyRent != rate)) {
+        throw const CrudFailure('Lease changed. Refresh before collecting.');
+      }
+      if (p.month < 1 ||
+          p.month > 12 ||
+          !p.amount.isFinite ||
+          !p.balance.isFinite ||
+          !p.amountPaid.isFinite ||
+          p.amountPaid < 0 ||
+          !p.discount.isFinite ||
+          p.discount < 0) {
+        throw const CrudFailure('Invalid payment.');
+      }
+      final preview = RentCalculator.previewCollection(
+        lease: l,
+        monthlyRent: rate,
+        leasePayments: [...previous, ...rows],
+        payMonth: p.month,
+        payYear: p.year,
+        enteredDiscount: p.discount,
+        enteredPaid: p.amountPaid,
+      );
+      final advance = p.advanceCredit ?? 0;
+      final key = p.paymentKey ?? newPaymentKey();
+      final period = DateTime(p.year, p.month);
+      if (!keys.add(key) ||
+          (lastPeriod != null && !period.isAfter(lastPeriod))) {
+        throw const PaymentReview();
+      }
+      lastPeriod = period;
+      if (preview.originalRent <= 0 ||
+          (p.amountPaid == 0 && p.discount == 0) ||
+          (p.amountPaid == 0 && preview.remainingPayableBeforeEntry > 0.005) ||
+          !advance.isFinite ||
+          advance < 0 ||
+          [
+            p.amountPaid,
+            p.discount,
+            advance,
+          ].any((n) => n != 0 && !validRent(n))) {
+        throw const CrudFailure('Enter a valid payment or full discount.');
+      }
+      if (l.moveOutDate != null &&
+          (advance > 0 || preview.advancePayment > 0.005 || preview.settled)) {
+        throw const CrudFailure(
+          'Cannot collect advance payment after move-out.',
+        );
+      }
+      if (preview.settled &&
+          !(p.advanceOnly && advance > 0 && batch.length == 1)) {
+        throw const CrudFailure('Rent Already Settled');
+      }
+      if ((advance - preview.advancePayment).abs() > 0.005 ||
+          (advance > 0 && (p.paymentKey == null || p != batch.last))) {
+        throw const CrudFailure(
+          'Confirm the advance credit before recording it.',
+        );
+      }
+      if ((p.discount > preview.maxNewDiscount + 0.005 ||
+          (p.amount - preview.remainingPayableBeforeEntry).abs() > 0.005 ||
+          (p.balance - preview.remainingBalance).abs() > 0.005)) {
+        throw const CrudFailure('Balance changed. Refresh before collecting.');
+      }
+      rows.add(
+        p.copyWith(
+          id: ++seq,
+          monthlyRent: rate,
+          paymentKey: key,
+          advanceCredit: advance,
+          balance: preview.remainingBalance,
+        ),
+      );
+    }
+    final List<RentPayment> saved;
+    try {
+      saved = AppConfig.isDemoMode
+          ? rows
+          : await _api.recordBatch(l, previous, rows);
+    } on PostgrestException catch (e) {
+      if (e.code != 'P0001' && e.code != '23505') rethrow;
+      await loadAll();
+      if (!_isOnline) {
+        throw const CrudFailure(
+          'Cannot verify payment. Reconnect and refresh before retrying.',
+        );
+      }
+      final freshLease = getLease(l.id!) ?? l;
+      final recovered = _recoverByPaymentKey(_payments, rows, freshLease);
+      if (recovered != null) {
+        return recovered.map(_enrichPayment).toList();
+      }
+      if (e.code == '23505') {
+        throw const CrudFailure(
+          'Payment request key already used for a different payment.',
+        );
+      }
+      throw const PaymentReview();
+    }
+    if (saved.length != batch.length) {
+      throw const CrudFailure(
+        'Payment response incomplete. Refresh to verify.',
+      );
+    }
+    _isOnline = true;
+    final enriched = saved.map(_enrichPayment).toList();
+    final savedIds = enriched.map((e) => e.id).whereType<int>().toSet();
+    final all = [
+      ..._payments.where((p) => !savedIds.contains(p.id)),
+      ...enriched,
+    ];
+    await _saveFinance(_leases, all);
+    return enriched;
+  });
+
+  Future<void> _saveFinance(
+    List<Lease> leases,
+    List<RentPayment> payments,
+  ) async {
+    if (AppConfig.isDemoMode) {
+      await _store.saveAllFromApi(
+        _buildings,
+        _flats,
+        _tenants,
+        leases,
+        payments,
+      );
+    }
+    _applyCommitState(() {
+      _leases = leases;
+      _payments = payments;
+    });
+    if (!AppConfig.isDemoMode) {
+      await _mirror().catchError((Object _) {
+        _error = 'Saved online. Could not refresh local cache.';
+        _safeNotify();
+      });
+    }
+  }
+
+  Future<void> changeRent(Lease lease, RentChange? old, RentChange? next) =>
+      _financialWrite(() async {
+        if (getLease(lease.id!) != lease) {
+          throw const CrudFailure('Lease changed. Reopen the form.');
+        }
+        final payments = getPaymentsByLease(lease.id!);
+        final candidate = RentCalculator.revise(
+          lease,
+          payments,
+          old,
+          next,
+          indiaNow(),
+        );
+        final changes = AppConfig.isDemoMode
+            ? candidate.changes
+            : await _api.changeRate(lease, payments, old, next);
+        if (changes.length != candidate.changes.length) {
+          throw const CrudFailure('Schedule changed. Refresh to review.');
+        }
+        _isOnline = true;
+        await _saveFinance([
+          for (final l in _leases)
+            if (l.id == lease.id) l.copyWith(changes: changes) else l,
+        ], _payments);
+      });
+  Future<void> acknowledge(List<int> ids) => _financialWrite(() async {
+    if (!AppConfig.isDemoMode) await _api.acknowledge(ids);
+    await _saveFinance([
+      for (final l in _leases)
+        l.copyWith(
+          changes: [
+            for (final c in l.changes)
+              if (ids.contains(c.id))
+                RentChange(c.id, c.date, c.amount, acknowledged: true)
+              else
+                c,
+          ],
+        ),
+    ], _payments);
+  });
 
   List<Map<String, dynamic>> _computeDueLocally() {
     final result = <int, Map<String, dynamic>>{};
@@ -1042,13 +1303,14 @@ class AppProvider extends ChangeNotifier {
   }
 
   Future<void> retrySync() async {
-    _error = null; notifyListeners();
+    _error = null;
+    notifyListeners();
     if (AppConfig.isDemoMode) {
       await loadAll();
       return;
     }
     try {
-      await _syncPendingOps();
+      await _store.clearPendingOps();
       await loadAll();
     } catch (e) {
       _error = 'Sync failed — still offline';
@@ -1082,37 +1344,32 @@ class AppProvider extends ChangeNotifier {
   Tenant? getTenant(int id) => _tenantById[id];
   Lease? getLease(int id) => _leaseById[id];
 
-  /// The rent actually charged for a lease.
-  ///
-  /// The flat holds the current rent the user edits; older leases may still
-  /// carry a stale amount, so the flat wins whenever it has a value.
-  double rentFor(Lease lease) {
-    final flat = _flatById[lease.flatId];
-    if (flat != null && flat.monthlyRent > 0) return flat.monthlyRent;
-    return lease.monthlyRent;
-  }
+  double rentFor(Lease lease) => lease.currentRent;
+  double occupiedRent(Flat flat) =>
+      _activeLeaseByFlat[flat.id]?.currentRent ?? 0;
+  void refreshPeriod() => _applyCommitState(() {});
 
   Lease? getActiveLeaseByFlat(int flatId) => _activeLeaseByFlat[flatId];
-  List<Lease> getLeasesByTenant(int tenantId) => _leasesByTenant[tenantId] ?? const <Lease>[];
-  List<Lease> getLeasesByFlat(int flatId) => _leasesByFlat[flatId] ?? const <Lease>[];
-  List<Flat> getFlatsByBuilding(int buildingId) => _flats.where((f) => f.buildingId == buildingId).toList();
-  List<RentPayment> getPaymentsByLease(int leaseId) => _paymentsByLease[leaseId] ?? const <RentPayment>[];
+  List<Lease> getLeasesByTenant(int tenantId) =>
+      _leasesByTenant[tenantId] ?? const <Lease>[];
+  List<Lease> getLeasesByFlat(int flatId) =>
+      _leasesByFlat[flatId] ?? const <Lease>[];
+  List<Flat> getFlatsByBuilding(int buildingId) =>
+      _flats.where((f) => f.buildingId == buildingId).toList();
+  List<RentPayment> getPaymentsByLease(int leaseId) =>
+      _paymentsByLease[leaseId] ?? const <RentPayment>[];
 
   ({double pendingRent, double advanceAmount}) computeLeaseDues(Lease lease) {
     final id = lease.id;
-    if (id != null) {
-      final cached = _duesCache[id];
-      if (cached != null) return cached;
-    }
-    final payments =
-        id != null ? (_paymentsByLease[id] ?? const <RentPayment>[]) : const <RentPayment>[];
+    final payments = id != null
+        ? (_paymentsByLease[id] ?? const <RentPayment>[])
+        : const <RentPayment>[];
     final result = RentCalculator.computeLeaseDues(
       lease: lease,
       monthlyRent: rentFor(lease),
       payments: payments,
     );
-    if (id != null) _duesCache[id] = result;
-    return result;
+    return (pendingRent: result.pendingRent, advanceAmount: result.advanceAmount);
   }
 
   RentCollectionProgress get portfolioCollectionProgress =>
@@ -1123,8 +1380,10 @@ class AppProvider extends ChangeNotifier {
       );
 
   RentCollectionProgress buildingCollectionProgress(int buildingId) {
-    final buildingFlatIds =
-        _flats.where((f) => f.buildingId == buildingId).map((f) => f.id).toSet();
+    final buildingFlatIds = _flats
+        .where((f) => f.buildingId == buildingId)
+        .map((f) => f.id)
+        .toSet();
     return RentCalculator.computeCollectionProgress(
       activeLeases: _leases.where(
         (l) => l.moveOutDate == null && buildingFlatIds.contains(l.flatId),

@@ -77,6 +77,7 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
   }
 
   ({String label, Color color}) _statusInfo(RentPayment payment) {
+    if(payment.advanceOnly) return (label:'Advance',color:AppTheme.info);
     if (payment.settled) {
       return (label: 'Settled', color: AppTheme.success);
     }
@@ -327,6 +328,8 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                         valueColor: AppTheme.success,
                         isMoney: true,
                       ),
+                      if (payment.advance>0)
+                        _detailRow('Rent settled by cash','₹${moneyInput(payment.rentCash)}',isMoney:true),
                       if (payment.balance > 0) ...[
                         const Divider(height: 1),
                         _detailRow(
@@ -335,11 +338,11 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                           valueColor: AppTheme.danger,
                           isMoney: true,
                         ),
-                      ] else if (payment.balance < 0) ...[
+                      ] else if (payment.advance > 0) ...[
                         const Divider(height: 1),
                         _detailRow(
                           'Advance Payment',
-                          '₹${(-payment.balance).toStringAsFixed(0)}',
+                          '₹${moneyInput(payment.advance)}',
                           valueColor: AppTheme.info,
                           isMoney: true,
                         ),
@@ -1161,9 +1164,9 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                               fontWeight: FontWeight.w700,
                             ),
                           )
-                        else if (payment.balance < 0)
+                        else if (payment.advance > 0)
                           Text(
-                            'Advance ₹${(-payment.balance).toStringAsFixed(0)}',
+                            'Advance ₹${moneyInput(payment.advance)}',
                             style: const TextStyle(
                               fontSize: 12,
                               color: AppTheme.info,
@@ -1263,8 +1266,8 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                       'Discount ₹${payment.discount.toStringAsFixed(0)}',
                     if (payment.balance > 0)
                       'Entry Bal ₹${payment.balance.toStringAsFixed(0)}',
-                    if (payment.balance < 0)
-                      'Advance ₹${(-payment.balance).toStringAsFixed(0)}',
+                    if (payment.advance > 0)
+                      'Advance ₹${moneyInput(payment.advance)}',
                   ].join(' · ');
 
                   return DataRow(

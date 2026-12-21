@@ -31,7 +31,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Row(
+        title: const FittedBox(fit:BoxFit.scaleDown,child:Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             BrandLogo(
@@ -42,7 +42,7 @@ class _HomeScreenState extends State<HomeScreen> {
             SizedBox(width: 8),
             Text('Home'),
           ],
-        ),
+        )),
         actions: [
           Tooltip(
             message: p.isOnline ? 'Connected' : 'Offline mode',
@@ -553,7 +553,7 @@ class _HomeScreenState extends State<HomeScreen> {
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                child: Column(
+                child: FittedBox(fit:BoxFit.scaleDown, child:Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -601,7 +601,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ],
                   ],
-                ),
+                )),
               ),
               if (hasPending)
                 Positioned(
@@ -774,9 +774,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       ],
                       const Divider(),
                     ],
-                    _bottomSheetRow(
+                    if(activeLease!=null) _bottomSheetRow(
                       'Monthly Rent',
-                      '₹${flat.monthlyRent.toStringAsFixed(0)}',
+                      '₹${p.rentFor(activeLease).toStringAsFixed(0)}',
                       isMoney: true,
                     ),
                     if (isOccupied && activeLease != null) ...[

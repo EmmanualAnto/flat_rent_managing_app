@@ -213,6 +213,8 @@ void main() {
 
       final store = DataStore();
       await store.clearAllForCurrentUser();
+      await store.setDemoSeeded(true);
+      await app.loadAll();
 
       final now = DateTime.now();
       final prevMonth = DateTime(now.year, now.month - 1, 1);

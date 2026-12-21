@@ -215,6 +215,8 @@ class ApiService {
     }
     final map = f.toMap();
     map.remove('id');
+    map.remove('monthlyRent');
+    map.remove('status');
     map.remove('buildingName');
     map.remove('tenant');
     map['updatedAt'] = DateTime.now().toIso8601String();
@@ -286,9 +288,9 @@ class ApiService {
   Future<List<Lease>> getLeases() async {
     dynamic data;
     try {
-      data = await _client.from('leases').select('*, tenants(name, phone, address), flats("flatNumber", "buildingId", buildings("buildingName"))').order('id');
+      data = await _client.from('leases').select('*, lease_rates(*), tenants(name, phone, address), flats("flatNumber", "buildingId", buildings("buildingName"))').order('id');
     } catch (_) {
-      data = await _client.from('leases').select('*').order('id');
+      data = await _client.from('leases').select('*,lease_rates(*)').order('id');
     }
 
     return (data as List).map((e) {
@@ -312,7 +314,7 @@ class ApiService {
   Future<Lease> getLease(int id) async {
     Map<String, dynamic> m;
     try {
-      final res = await _client.from('leases').select('*, tenants(name, phone, address), flats("flatNumber", "buildingId", buildings("buildingName"))').eq('id', id).single();
+      final res = await _client.from('leases').select('*, lease_rates(*), tenants(name, phone, address), flats("flatNumber", "buildingId", buildings("buildingName"))').eq('id', id).single();
       m = Map<String, dynamic>.from(res);
       if (m['tenants'] is Map) {
         m['tenantName'] = m['tenants']['name'];
@@ -327,14 +329,14 @@ class ApiService {
         }
       }
     } catch (_) {
-      final res = await _client.from('leases').select('*').eq('id', id).single();
+      final res = await _client.from('leases').select('*,lease_rates(*)').eq('id', id).single();
       m = Map<String, dynamic>.from(res);
     }
     return Lease.fromMap(m);
   }
 
   Future<Lease> getLeaseByFlat(int flatId) async {
-    final res = await _client.from('leases').select('*').eq('flatId', flatId).filter('moveOutDate', 'is', null).maybeSingle();
+    final res = await _client.from('leases').select('*,lease_rates(*)').eq('flatId', flatId).filter('moveOutDate', 'is', null).maybeSingle();
     if (res == null) throw Exception('No active lease found for flat $flatId');
     return Lease.fromMap(Map<String, dynamic>.from(res));
   }
@@ -342,6 +344,7 @@ class ApiService {
   Future<Lease> createLease(Lease l) async {
     final map = l.toMap();
     map.remove('id');
+    map.remove('lease_rates');
     map.remove('tenantName');
     map.remove('tenantPhone');
     map.remove('tenantAddress');
@@ -350,9 +353,6 @@ class ApiService {
     map.remove('buildingId');
     map['user_id'] = _requireUserId();
     final res = await _client.from('leases').insert(map).select().single();
-    if (l.moveOutDate == null) {
-      await _client.from('flats').update({'status': 'occupied'}).eq('id', l.flatId);
-    }
     final created = Lease.fromMap(Map<String, dynamic>.from(res));
     return created.copyWith(
       tenantName: created.tenantName ?? l.tenantName,
@@ -371,13 +371,13 @@ class ApiService {
     final res = await _client.from('leases').update({
       'leaseStart': l.leaseStart,
       'leaseEnd': l.leaseEnd,
-      'monthlyRent': l.monthlyRent,
       'advanceMonths': l.advanceMonths,
       'securityDeposit': l.securityDeposit,
       'updatedAt': DateTime.now().toIso8601String(),
     }).eq('id', l.id!).select().single();
     final updated = Lease.fromMap(Map<String, dynamic>.from(res));
     return updated.copyWith(
+      changes:l.changes,
       tenantName: updated.tenantName ?? l.tenantName,
       tenantPhone: updated.tenantPhone ?? l.tenantPhone,
       tenantAddress: updated.tenantAddress ?? l.tenantAddress,
@@ -387,23 +387,11 @@ class ApiService {
     );
   }
 
-  Future<Lease> updateLeaseRent(int leaseId, double monthlyRent) async {
-    final res = await _client.from('leases').update({
-      'monthlyRent': monthlyRent,
-      'updatedAt': DateTime.now().toIso8601String(),
-    }).eq('id', leaseId).select().single();
-    return Lease.fromMap(Map<String, dynamic>.from(res));
-  }
-
   Future<Lease> moveOut(int leaseId, String moveOutDate) async {
     final res = await _client.from('leases').update({
       'moveOutDate': moveOutDate,
       'updatedAt': DateTime.now().toIso8601String(),
     }).eq('id', leaseId).select().single();
-    final flatId = res['flatId'];
-    if (flatId != null) {
-      await _client.from('flats').update({'status': 'vacant'}).eq('id', flatId);
-    }
     return Lease.fromMap(Map<String, dynamic>.from(res));
   }
 
@@ -453,53 +441,45 @@ class ApiService {
     }).toList();
   }
 
-  Future<RentPayment> createPayment(RentPayment p) async {
-    final map = p.toMap();
-    map.remove('id');
-    map.remove('tenantName');
-    map.remove('flatNumber');
-    map.remove('buildingName');
-    map.remove('tenantId');
-    map.remove('flatId');
-    map.remove('buildingId');
-    map.remove('monthlyRent');
-    map['user_id'] = _requireUserId();
-    Map<String, dynamic> res;
-    try {
-      final joined = await _client
-          .from('rent_payments')
-          .insert(map)
-          .select('*, leases("tenantId", "flatId", tenants(name), flats("flatNumber", "buildingId", buildings("buildingName")))')
-          .single();
-      res = Map<String, dynamic>.from(joined);
-      if (res['leases'] is Map) {
-        res['tenantId'] = res['leases']['tenantId'];
-        res['flatId'] = res['leases']['flatId'];
-        if (res['leases']['tenants'] is Map) {
-          res['tenantName'] = res['leases']['tenants']['name'];
-        }
-        if (res['leases']['flats'] is Map) {
-          res['flatNumber'] = res['leases']['flats']['flatNumber'];
-          res['buildingId'] = res['leases']['flats']['buildingId'];
-          if (res['leases']['flats']['buildings'] is Map) {
-            res['buildingName'] = res['leases']['flats']['buildings']['buildingName'];
-          }
-        }
-      }
-    } catch (_) {
-      final plain = await _client.from('rent_payments').insert(map).select().single();
-      res = Map<String, dynamic>.from(plain);
-    }
-    final created = RentPayment.fromMap(res);
-    return created.copyWith(
-      tenantId: created.tenantId ?? p.tenantId,
-      flatId: created.flatId ?? p.flatId,
-      buildingId: created.buildingId ?? p.buildingId,
-      tenantName: created.tenantName ?? p.tenantName,
-      flatNumber: created.flatNumber ?? p.flatNumber,
-      buildingName: created.buildingName ?? p.buildingName,
-      monthlyRent: created.monthlyRent ?? p.monthlyRent,
+
+  Map<String, dynamic> _expected(Lease lease, List<RentPayment> payments) => {
+    'lid': lease.id,
+    'expected_start': lease.leaseStart,
+    'rates': lease.changes.map((c) => c.id).toList()..sort(),
+    'paid': payments.map((p) => p.id!).toList()..sort(),
+  };
+  Future<List<RentPayment>> recordBatch(
+    Lease lease,
+    List<RentPayment> payments,
+    List<RentPayment> batch,
+  ) async {
+    final rows = await _client.rpc(
+      'record_lease_payments',
+      params: {..._expected(lease, payments), 'items': batch.map((p) => p.toMap()).toList()},
     );
+    return (rows as List).map((m) => RentPayment.fromMap(m)).toList();
+  }
+
+  Future<List<RentChange>> changeRate(
+    Lease lease,
+    List<RentPayment> payments,
+    RentChange? old,
+    RentChange? next,
+  ) async {
+    final rows = await _client.rpc(
+      'change_lease_rate',
+      params: {
+        ..._expected(lease, payments),
+        'old_id': old?.id,
+        'starts': next?.toMap()['effective'],
+        'price': next?.amount,
+      },
+    );
+    return (rows as List).map((m) => RentChange.fromMap(m)).toList();
+  }
+
+  Future<void> acknowledge(List<int> ids) async {
+    await _client.rpc('ack_lease_rates', params: {'ids': ids});
   }
 
   Future<List<dynamic>> getDueSummary() async {
@@ -511,7 +491,7 @@ class ApiService {
         final p = await getPayments(leaseId: l.id);
         final dues = RentCalculator.computeLeaseDues(
           lease: l,
-          monthlyRent: l.monthlyRent,
+          monthlyRent: l.currentRent,
           payments: p,
         );
         summary.add({
@@ -519,7 +499,7 @@ class ApiService {
           'tenantName': l.tenantName,
           'flatNumber': l.flatNumber,
           'buildingName': l.buildingName,
-          'monthlyRent': l.monthlyRent,
+          'monthlyRent': l.currentRent,
           'dueAmount': dues.pendingRent,
         });
       }

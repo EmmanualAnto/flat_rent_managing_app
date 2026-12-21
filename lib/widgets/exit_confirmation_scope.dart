@@ -45,7 +45,7 @@ class _ExitConfirmationScopeState extends State<ExitConfirmationScope> {
       final result = await showDialog<bool>(
         context: context,
         barrierDismissible: true,
-        builder: (dCtx) => const _ExitConfirmationDialog(),
+        builder: (dCtx) => const PopScope<bool>(canPop:false,child:_ExitConfirmationDialog()),
       );
       shouldExit = result == true;
     } finally {
@@ -122,8 +122,8 @@ class _ExitConfirmationDialog extends StatelessWidget {
       ),
       actionsPadding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
       actions: [
-        LayoutBuilder(
-          builder: (_, constraints) {
+        Builder(
+          builder: (_) {
             final stayBtn = OutlinedButton(
               onPressed: () => Navigator.of(context).pop(false),
               style: OutlinedButton.styleFrom(
@@ -159,7 +159,7 @@ class _ExitConfirmationDialog extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
             );
-            if (constraints.maxWidth < 260) {
+            if (MediaQuery.sizeOf(context).width < 380) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

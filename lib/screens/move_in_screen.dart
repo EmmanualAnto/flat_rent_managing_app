@@ -154,11 +154,6 @@ class _MoveInScreenState extends State<MoveInScreen> {
           setState(() {
             _buildingId = widget.buildingId;
             _flatId = widget.flatId;
-            final p = context.read<AppProvider>();
-            final flat = p.getFlat(widget.flatId!);
-            if (flat != null && flat.monthlyRent > 0) {
-              _rentCtrl.text = flat.monthlyRent.toStringAsFixed(0);
-            }
             _step = 1;
           });
         }
@@ -186,12 +181,6 @@ class _MoveInScreenState extends State<MoveInScreen> {
           context,
         ).showSnackBar(const SnackBar(content: Text('Select a flat')));
         return;
-      }
-      final flat = context.read<AppProvider>().getFlat(_flatId!);
-      if (flat != null &&
-          flat.monthlyRent > 0 &&
-          _rentCtrl.text.trim().isEmpty) {
-        _rentCtrl.text = flat.monthlyRent.toStringAsFixed(0);
       }
       setState(() => _step = 1);
     } else {
@@ -274,11 +263,8 @@ class _MoveInScreenState extends State<MoveInScreen> {
     final existingBld = existingFlat != null
         ? p.getBuilding(existingFlat.buildingId)
         : null;
-    final rent =
-        double.tryParse(_rentCtrl.text.trim()) ??
-        existingFlat?.monthlyRent ??
-        0;
-    if (rent <= 0) {
+    final rent = double.tryParse(_rentCtrl.text.trim()) ?? 0;
+    if (!validRent(rent)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Enter a valid monthly rent'),
@@ -336,20 +322,6 @@ class _MoveInScreenState extends State<MoveInScreen> {
         buildingId: existingFlat?.buildingId,
       );
       await p.createLease(lease);
-      if (existingFlat != null) {
-        await p.updateFlat(
-          Flat(
-            id: _flatId,
-            buildingId: existingFlat.buildingId,
-            flatNumber: existingFlat.flatNumber,
-            floor: existingFlat.floor,
-            monthlyRent: rent,
-            status: 'occupied',
-            buildingName:
-                existingBld?.buildingName ?? existingFlat.buildingName,
-          ),
-        );
-      }
       if (!mounted) return;
       Navigator.pop(context, true);
       messenger.showSnackBar(
@@ -380,30 +352,36 @@ class _MoveInScreenState extends State<MoveInScreen> {
     final lower = name.toLowerCase().trim();
     if (_amenityIcons.containsKey(lower)) return _amenityIcons[lower]!;
     for (final entry in _amenityIcons.entries) {
-      if (lower.contains(entry.key) || entry.key.contains(lower))
+      if (lower.contains(entry.key) || entry.key.contains(lower)) {
         return entry.value;
+      }
     }
     return Icons.category;
   }
 
   Color _getAmenityColor(String name) {
     final lower = name.toLowerCase().trim();
-    if (lower.contains('fan') || lower.contains('ac') || lower.contains('air'))
+    if (lower.contains('fan') || lower.contains('ac') || lower.contains('air')) {
       return AppTheme.info;
-    if (lower.contains('light') || lower.contains('lamp'))
+    }
+    if (lower.contains('light') || lower.contains('lamp')) {
       return AppTheme.warning;
+    }
     if (lower.contains('bed') ||
         lower.contains('mattress') ||
-        lower.contains('pillow'))
+        lower.contains('pillow')) {
       return AppTheme.primary;
+    }
     if (lower.contains('fridge') ||
         lower.contains('refrigerator') ||
-        lower.contains('kitchen'))
+        lower.contains('kitchen')) {
       return AppTheme.success;
+    }
     if (lower.contains('security') ||
         lower.contains('lock') ||
-        lower.contains('guard'))
+        lower.contains('guard')) {
       return AppTheme.danger;
+    }
     return AppTheme.primary;
   }
 
@@ -411,8 +389,9 @@ class _MoveInScreenState extends State<MoveInScreen> {
   Widget build(BuildContext context) {
     final p = context.watch<AppProvider>();
     final vacantFlats = p.flats.where((f) => f.status == 'vacant').toList();
-    if (_buildingId != null)
+    if (_buildingId != null) {
       vacantFlats.retainWhere((f) => f.buildingId == _buildingId);
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -564,7 +543,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
                   (f) => DropdownMenuItem(
                     value: f.id,
                     child: Text(
-                      '${f.flatNumber} — Floor ${f.floor} (₹${f.monthlyRent.toStringAsFixed(0)})',
+                      '${f.flatNumber} — Floor ${f.floor}',
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -625,7 +604,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${selectedFlat.floor.isNotEmpty ? 'Floor ${selectedFlat.floor} · ' : ''}Listed rent ₹${selectedFlat.monthlyRent.toStringAsFixed(0)}/mo',
+                        selectedFlat.floor.isEmpty ? '' : 'Floor ${selectedFlat.floor}',
                         style: const TextStyle(
                           fontSize: 12,
                           color: AppTheme.textSecondary,
@@ -768,6 +747,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _rentCtrl,
+                validator:(v)=>validRent(double.tryParse(v?.trim()??'')??0)?null:'Enter a valid monthly rent',
                 textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(
                   labelText: 'Monthly Rent (₹) *',
@@ -997,11 +977,12 @@ class _MoveInScreenState extends State<MoveInScreen> {
                                   final idx = _selectedAmenities.indexWhere(
                                     (s) => s['name'] == name,
                                   );
-                                  if (idx != -1)
+                                  if (idx != -1) {
                                     _selectedAmenities[idx] = {
                                       'name': name,
                                       'count': count - 1,
                                     };
+                                  }
                                 }
                               });
                             },
@@ -1029,11 +1010,12 @@ class _MoveInScreenState extends State<MoveInScreen> {
                                 final idx = _selectedAmenities.indexWhere(
                                   (s) => s['name'] == name,
                                 );
-                                if (idx != -1)
+                                if (idx != -1) {
                                   _selectedAmenities[idx] = {
                                     'name': name,
                                     'count': count + 1,
                                   };
+                                }
                               });
                             },
                             constraints: const BoxConstraints(

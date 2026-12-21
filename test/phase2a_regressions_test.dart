@@ -72,13 +72,13 @@ void main() {
     expect(find.text('₹16500'), findsOneWidget);
     expect(find.text('Arjun Mehta'), findsWidgets);
     expect(find.textContaining('Flat A-101 · Sunrise Residency'), findsWidgets);
-    expect(find.textContaining('Paid 2026-11-03'), findsOneWidget);
+    expect(find.textContaining('Paid 03-11-2026'), findsOneWidget);
     expect(find.text('Entry Bal ₹8500'), findsOneWidget);
 
     await tester.scrollUntilVisible(
       find.text('₹18500'),
       200,
-      scrollable: find.byType(Scrollable).last,
+      scrollable: find.byWidgetPredicate((w)=>w is Scrollable && w.axisDirection==AxisDirection.down).last,
     );
     await _pumpBounded(tester);
     expect(find.text('₹18500'), findsOneWidget);
@@ -86,15 +86,15 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('₹10000'),
       -200,
-      scrollable: find.byType(Scrollable).last,
+      scrollable: find.byWidgetPredicate((w)=>w is Scrollable && w.axisDirection==AxisDirection.down).last,
     );
     await _pumpBounded(tester);
 
     await tester.tap(find.text('₹10000'));
     await _pumpBounded(tester);
 
-    expect(find.text('Payable (This Entry)'), findsOneWidget);
-    expect(find.text('Entry Balance Remaining'), findsOneWidget);
+    expect(find.text('Net Rent Payable'), findsOneWidget);
+    expect(find.text('Remaining Balance'), findsOneWidget);
     expect(find.text('View Tenant'), findsOneWidget);
   });
 
@@ -207,19 +207,9 @@ void main() {
     );
     await _pumpBounded(tester);
 
-    // Update flat 1 rent (same list lengths) and confirm report refreshes.
-    final flat1 = app.getFlat(1)!;
+    final lease=app.getActiveLeaseByFlat(1)!;
     await tester.runAsync(() async {
-      await app.updateFlat(
-        Flat(
-          id: flat1.id,
-          buildingId: flat1.buildingId,
-          flatNumber: flat1.flatNumber,
-          floor: flat1.floor,
-          monthlyRent: 19900,
-          status: flat1.status,
-        ),
-      );
+      await app.changeRent(lease,null,RentChange(100,rentalMonth(indiaNow()),19900));
       await app.flushPersistence();
     });
     await tester.pump();

@@ -48,7 +48,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     final coloredBox = tester.widget<ColoredBox>(find.byType(ColoredBox).first);
-    expect(coloredBox.color, const Color(0xFF5040CE));
+    expect(coloredBox.color, const Color(0xFF5040C8));
     expect(find.byType(BrandLogo), findsOneWidget);
     expect(finished, isFalse);
 
@@ -139,5 +139,79 @@ void main() {
     await app.flushPersistence();
     app.dispose();
     auth.dispose();
+  });
+
+  testWidgets('RootGate skips duplicate Flutter splash when web bootstrap splash handled video and notifies ready once',
+      (tester) async {
+    final auth = AuthProvider();
+    await auth.restore();
+    final app = AppProvider();
+    var webReadyCalls = 0;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthProvider>.value(value: auth),
+          ChangeNotifierProvider<AppProvider>.value(value: app),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.theme,
+          home: RootGate(
+            webSplashHandledOverride: true,
+            onWebAppReady: () => webReadyCalls++,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle(
+      const Duration(milliseconds: 100),
+      EnginePhase.sendSemanticsUpdate,
+      const Duration(seconds: 5),
+    );
+
+    expect(find.byType(MotionSplashScreen), findsNothing);
+    expect(find.byType(MainShell), findsOneWidget);
+    expect(webReadyCalls, 1);
+
+    // Logout routes directly to LoginScreen without replaying splash or re-notifying.
+    await auth.logout();
+    await tester.pumpAndSettle(
+      const Duration(milliseconds: 100),
+      EnginePhase.sendSemanticsUpdate,
+      const Duration(seconds: 5),
+    );
+    expect(find.byType(MotionSplashScreen), findsNothing);
+    expect(find.byType(LoginScreen), findsOneWidget);
+    expect(webReadyCalls, 1);
+
+    await app.flushPersistence();
+    app.dispose();
+    auth.dispose();
+  });
+
+  testWidgets('MotionSplashScreen holds final frame with subtle loader while holdUntilReady is true',
+      (tester) async {
+    var finished = false;
+
+    Widget buildSplash(bool holding) => MaterialApp(
+      theme: AppTheme.theme,
+      home: MotionSplashScreen(
+        reducedMotionOverride: true,
+        holdUntilReady: holding,
+        onFinished: () => finished = true,
+      ),
+    );
+
+    await tester.pumpWidget(buildSplash(true));
+    await tester.pump(const Duration(milliseconds: 950));
+
+    // Animation/fallback completed, but holdUntilReady keeps splash active with subtle loader.
+    expect(finished, isFalse);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+    // Once initialization finishes (holdUntilReady -> false), onFinished fires immediately.
+    await tester.pumpWidget(buildSplash(false));
+    await tester.pump();
+    expect(finished, isTrue);
   });
 }

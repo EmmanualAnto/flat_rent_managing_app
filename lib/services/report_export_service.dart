@@ -102,6 +102,12 @@ class ReportExportPayload {
       rows.fold<double>(0, (s, r) => s + rowAmounts(r).outstanding);
   double get totalAdvanceCredit =>
       rows.fold<double>(0, (s, r) => s + rowAmounts(r).advance);
+  double get totalCashReceived =>
+      rows.fold<double>(0, (s, r) => s + (isVacantRow(r) ? 0.0 : _num(r['cashReceived'])));
+  double get totalCreditApplied =>
+      rows.fold<double>(0, (s, r) => s + (isVacantRow(r) ? 0.0 : _num(r['creditApplied'])));
+  double get totalAdvanceRecorded =>
+      rows.fold<double>(0, (s, r) => s + (isVacantRow(r) ? 0.0 : _num(r['advanceCreated'])));
 
   bool get hasFractionalAmounts {
     for (final r in rows) {
@@ -168,6 +174,7 @@ class ReportExportPayload {
 class ReportExportService {
   ReportExportService._();
 
+  static const _splitFields = ['cashReceived', 'creditApplied', 'advanceCreated'];
   static const List<String> headers = [
     'Building',
     'Flat No',
@@ -182,6 +189,9 @@ class ReportExportService {
     'Payment Method',
     'Paid Date',
     'Lease End Date',
+    'Cash Received',
+    'Prior Credit Applied',
+    'Advance Recorded',
   ];
 
   static String _fmtPdfMoney(double value) {
@@ -236,6 +246,8 @@ class ReportExportService {
         sanitizeCsvText(r['paymentMethod']?.toString() ?? ''),
         DateFormatters.formatDate(r['paymentDate'], fallback: ''),
         DateFormatters.formatDate(r['leaseEnd'], fallback: ''),
+        for (final field in _splitFields)
+          r[field] is num ? _fmtCsvNumber((r[field] as num).toDouble()) : '',
       ]);
     }
     return table;
@@ -433,7 +445,7 @@ class ReportExportService {
     rowIndex += 2;
 
     // Table headers
-    const numericCols = {4, 5, 6, 7, 8, 9};
+    const numericCols = {4, 5, 6, 7, 8, 9, 13, 14, 15};
     for (int c = 0; c < headers.length; c++) {
       setCell(
         c,
@@ -454,6 +466,7 @@ class ReportExportService {
       final groups = payload.groupedByBuilding;
       for (final entry in groups.entries) {
         double bOrig = 0, bDisc = 0, bNet = 0, bSettled = 0, bOut = 0, bAdv = 0;
+        double bCash = 0, bCredit = 0, bAdvRec = 0;
         for (final r in entry.value) {
           final amt = ReportExportPayload.rowAmounts(r);
           final original = amt.originalRent;
@@ -470,6 +483,11 @@ class ReportExportService {
           bSettled += settled;
           bOut += outstanding;
           bAdv += advance;
+          if (!ReportExportPayload.isVacantRow(r)) {
+            bCash += (r['cashReceived'] as num?)?.toDouble() ?? 0;
+            bCredit += (r['creditApplied'] as num?)?.toDouble() ?? 0;
+            bAdvRec += (r['advanceCreated'] as num?)?.toDouble() ?? 0;
+          }
 
           setCell(0, TextCellValue(r['buildingName']?.toString() ?? ''));
           setCell(1, TextCellValue(r['flatNumber']?.toString() ?? ''));
@@ -516,6 +534,12 @@ class ReportExportService {
           } else {
             setCell(12, TextCellValue('-'));
           }
+          for (var i = 0; i < _splitFields.length; i++) {
+            final value = r[_splitFields[i]];
+            if (value is num) {
+              setCell(13 + i, DoubleCellValue(value.toDouble()), style: moneyCellStyle);
+            }
+          }
           rowIndex++;
         }
 
@@ -537,6 +561,9 @@ class ReportExportService {
           setCell(10, TextCellValue(''), style: subtotalStyle);
           setCell(11, TextCellValue(''), style: subtotalStyle);
           setCell(12, TextCellValue(''), style: subtotalStyle);
+          setCell(13, DoubleCellValue(bCash), style: subtotalMoneyStyle);
+          setCell(14, DoubleCellValue(bCredit), style: subtotalMoneyStyle);
+          setCell(15, DoubleCellValue(bAdvRec), style: subtotalMoneyStyle);
           rowIndex++;
         }
       }
@@ -559,6 +586,9 @@ class ReportExportService {
       setCell(10, TextCellValue(''), style: grandTotalStyle);
       setCell(11, TextCellValue(''), style: grandTotalStyle);
       setCell(12, TextCellValue(''), style: grandTotalStyle);
+      setCell(13, DoubleCellValue(payload.totalCashReceived), style: grandTotalMoneyStyle);
+      setCell(14, DoubleCellValue(payload.totalCreditApplied), style: grandTotalMoneyStyle);
+      setCell(15, DoubleCellValue(payload.totalAdvanceRecorded), style: grandTotalMoneyStyle);
     }
 
     const colWidths = <int, double>{
@@ -575,6 +605,9 @@ class ReportExportService {
       10: 16,
       11: 13,
       12: 14,
+      13: 18,
+      14: 22,
+      15: 20,
     };
     colWidths.forEach(sheet.setColumnWidth);
 
@@ -762,6 +795,13 @@ class ReportExportService {
                 ),
               ],
             ),
+            if (payload.rows.any((row) => row['cashReceived'] != null))
+              pw.Text(
+                [for (var i = 0; i < _splitFields.length; i++)
+                  '${headers[13 + i]} ${_fmtPdfMoney(payload.rows.fold<double>(0, (sum, row) => sum + ((row[_splitFields[i]] as num?) ?? 0)))}',
+                ].join('     '),
+                style: pw.TextStyle(fontSize: 8, color: textSecondary),
+              ),
             pw.SizedBox(height: 12),
           ];
 
@@ -792,6 +832,8 @@ class ReportExportService {
             'Discount',
             'Net Rent',
             'Settled',
+            'Cash Recv',
+            'Credit Used',
             'Outstanding',
             'Advance',
             'Method',
@@ -800,18 +842,20 @@ class ReportExportService {
           ];
 
           const colWidths = <int, pw.TableColumnWidth>{
-            0: pw.FlexColumnWidth(0.9),
-            1: pw.FlexColumnWidth(1.8),
-            2: pw.FlexColumnWidth(1.0),
-            3: pw.FlexColumnWidth(1.0),
-            4: pw.FlexColumnWidth(0.9),
-            5: pw.FlexColumnWidth(1.0),
-            6: pw.FlexColumnWidth(1.0),
-            7: pw.FlexColumnWidth(1.05),
+            0: pw.FlexColumnWidth(0.8),
+            1: pw.FlexColumnWidth(1.6),
+            2: pw.FlexColumnWidth(0.9),
+            3: pw.FlexColumnWidth(0.95),
+            4: pw.FlexColumnWidth(0.85),
+            5: pw.FlexColumnWidth(0.95),
+            6: pw.FlexColumnWidth(0.95),
+            7: pw.FlexColumnWidth(0.95),
             8: pw.FlexColumnWidth(0.95),
-            9: pw.FlexColumnWidth(1.1),
-            10: pw.FlexColumnWidth(1.05),
-            11: pw.FlexColumnWidth(1.05),
+            9: pw.FlexColumnWidth(0.95),
+            10: pw.FlexColumnWidth(0.9),
+            11: pw.FlexColumnWidth(1.0),
+            12: pw.FlexColumnWidth(0.95),
+            13: pw.FlexColumnWidth(0.95),
           };
 
           const alignments = <int, pw.Alignment>{
@@ -824,13 +868,15 @@ class ReportExportService {
             6: pw.Alignment.centerRight,
             7: pw.Alignment.centerRight,
             8: pw.Alignment.centerRight,
-            9: pw.Alignment.centerLeft,
-            10: pw.Alignment.centerLeft,
+            9: pw.Alignment.centerRight,
+            10: pw.Alignment.centerRight,
             11: pw.Alignment.centerLeft,
+            12: pw.Alignment.centerLeft,
+            13: pw.Alignment.centerLeft,
           };
 
           for (final entry in groups.entries) {
-            double bOrig = 0, bDisc = 0, bNet = 0, bSettled = 0, bOut = 0, bAdv = 0;
+            double bOrig = 0, bDisc = 0, bNet = 0, bSettled = 0, bCash = 0, bCredit = 0, bOut = 0, bAdv = 0;
             final tableData = <List<String>>[pdfHeaders];
 
             for (final r in entry.value) {
@@ -839,6 +885,8 @@ class ReportExportService {
               final discount = amt.discount;
               final netRent = amt.netRent;
               final settled = amt.settledRent;
+              final cash = ReportExportPayload.isVacantRow(r) ? 0.0 : ((r['cashReceived'] as num?)?.toDouble() ?? 0.0);
+              final credit = ReportExportPayload.isVacantRow(r) ? 0.0 : ((r['creditApplied'] as num?)?.toDouble() ?? 0.0);
               final outstanding = amt.outstanding;
               final advance = amt.advance;
 
@@ -846,6 +894,8 @@ class ReportExportService {
               bDisc += discount;
               bNet += netRent;
               bSettled += settled;
+              bCash += cash;
+              bCredit += credit;
               bOut += outstanding;
               bAdv += advance;
 
@@ -857,6 +907,8 @@ class ReportExportService {
                 _fmtPdfMoney(discount),
                 _fmtPdfMoney(netRent),
                 _fmtPdfMoney(settled),
+                _fmtPdfMoney(cash),
+                _fmtPdfMoney(credit),
                 _fmtPdfMoney(outstanding),
                 _fmtPdfMoney(advance),
                 r['paymentMethod']?.toString() ?? '-',
@@ -873,6 +925,8 @@ class ReportExportService {
               _fmtPdfMoney(bDisc),
               _fmtPdfMoney(bNet),
               _fmtPdfMoney(bSettled),
+              _fmtPdfMoney(bCash),
+              _fmtPdfMoney(bCredit),
               _fmtPdfMoney(bOut),
               _fmtPdfMoney(bAdv),
               '',

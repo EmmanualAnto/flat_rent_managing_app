@@ -43,14 +43,6 @@ class _TenantsScreenState extends State<TenantsScreen> {
     final tenantHasMovedOut = <int, bool>{};
     final tenantPendingMap = <int, double>{};
     for (var lease in p.leases) {
-      if (lease.moveOutDate != null) {
-        tenantHasMovedOut[lease.tenantId] = true;
-        continue;
-      }
-      tenantHasActive[lease.tenantId] = true;
-      tenantPendingMap[lease.tenantId] =
-          (tenantPendingMap[lease.tenantId] ?? 0) +
-              p.computeLeaseDues(lease).pendingRent;
       String flatNo = lease.flatNumber ?? '';
       String bldName = lease.buildingName ?? '';
       int? bldId = lease.buildingId;
@@ -65,6 +57,19 @@ class _TenantsScreenState extends State<TenantsScreen> {
           }
         }
       }
+      if (lease.moveOutDate != null) {
+        tenantHasMovedOut[lease.tenantId] = true;
+        if (tenantHasActive[lease.tenantId] != true) {
+          if (flatNo.isNotEmpty) tenantFlatMap.putIfAbsent(lease.tenantId, () => flatNo);
+          if (bldName.isNotEmpty) tenantBuildingMap.putIfAbsent(lease.tenantId, () => bldName);
+          if (bldId != null) tenantBuildingIdMap.putIfAbsent(lease.tenantId, () => bldId!);
+        }
+        continue;
+      }
+      tenantHasActive[lease.tenantId] = true;
+      tenantPendingMap[lease.tenantId] =
+          (tenantPendingMap[lease.tenantId] ?? 0) +
+              p.computeLeaseDues(lease).pendingRent;
       tenantFlatMap[lease.tenantId] = flatNo;
       tenantBuildingMap[lease.tenantId] = bldName;
       if (bldId != null) tenantBuildingIdMap[lease.tenantId] = bldId;
@@ -75,7 +80,8 @@ class _TenantsScreenState extends State<TenantsScreen> {
 
     var filtered = p.tenants.where((t) {
       if (t.id == null) return false;
-      if (!_showMovedOut && isTenantMovedOut(t.id!)) return false;
+      final movedOut = isTenantMovedOut(t.id!);
+      if (_showMovedOut ? !movedOut : movedOut) return false;
       if (_filterBuilding != null &&
           (tenantBuildingIdMap[t.id] ?? -1) != _filterBuilding) {
         return false;
@@ -108,6 +114,13 @@ class _TenantsScreenState extends State<TenantsScreen> {
       }
     });
 
+    final activeCount = p.tenants
+        .where((t) => t.id != null && !isTenantMovedOut(t.id!))
+        .length;
+    final movedOutCount = p.tenants
+        .where((t) => t.id != null && isTenantMovedOut(t.id!))
+        .length;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Tenants'),
@@ -139,28 +152,48 @@ class _TenantsScreenState extends State<TenantsScreen> {
                     context,
                     child: Column(
                       children: [
-                        _buildFilters(p),
+                        if (p.refreshing && p.tenants.isNotEmpty)
+                          const BrandedProgressBar(height: 2),
                         Expanded(
-                          child: filtered.isEmpty
-                              ? const Center(
-                                  child: Text(
-                                    'No matching tenants',
-                                    style: TextStyle(color: AppTheme.textSecondary),
-                                  ),
-                                )
-                              : LayoutBuilder(
-                                  builder: (_, constraints) {
-                                    final cols = R.cardGridCols(constraints.maxWidth);
-                                    if (cols == 1) {
-                                      return ListView.builder(
-                                        keyboardDismissBehavior:
-                                            ScrollViewKeyboardDismissBehavior.onDrag,
-                                        padding: EdgeInsets.fromLTRB(
-                                          16,
-                                          8,
-                                          16,
-                                          104 + MediaQuery.paddingOf(context).bottom,
+                          child: LayoutBuilder(
+                            builder: (ctx, constraints) {
+                              final cols = R.cardGridCols(constraints.maxWidth);
+                              final header = _buildCompactHeader(
+                                ctx,
+                                p,
+                                filteredCount: filtered.length,
+                                activeCount: activeCount,
+                                movedOutCount: movedOutCount,
+                              );
+                              final bottomPad =
+                                  104 + MediaQuery.paddingOf(context).bottom;
+                              return CustomScrollView(
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                slivers: [
+                                  SliverToBoxAdapter(child: header),
+                                  if (filtered.isEmpty)
+                                    const SliverFillRemaining(
+                                      hasScrollBody: false,
+                                      child: Center(
+                                        child: Text(
+                                          'No matching tenants',
+                                          style: TextStyle(
+                                            color: AppTheme.textSecondary,
+                                          ),
                                         ),
+                                      ),
+                                    )
+                                  else if (cols == 1)
+                                    SliverPadding(
+                                      padding: EdgeInsets.fromLTRB(
+                                        16,
+                                        4,
+                                        16,
+                                        bottomPad,
+                                      ),
+                                      sliver: SliverList.builder(
                                         itemCount: filtered.length,
                                         itemBuilder: (_, i) => _buildTenantCard(
                                           context,
@@ -171,37 +204,41 @@ class _TenantsScreenState extends State<TenantsScreen> {
                                           isTenantMovedOut,
                                           tenantPendingMap,
                                         ),
-                                      );
-                                    }
-                                    return GridView.builder(
-                                      keyboardDismissBehavior:
-                                          ScrollViewKeyboardDismissBehavior.onDrag,
+                                      ),
+                                    )
+                                  else
+                                    SliverPadding(
                                       padding: EdgeInsets.fromLTRB(
                                         16,
-                                        8,
+                                        4,
                                         16,
-                                        104 + MediaQuery.paddingOf(context).bottom,
+                                        bottomPad,
                                       ),
-                                      itemCount: filtered.length,
-                                      gridDelegate:
-                                          SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: cols,
-                                        crossAxisSpacing: 12,
-                                        mainAxisSpacing: 12,
-                                        mainAxisExtent: 128,
+                                      sliver: SliverGrid.builder(
+                                        itemCount: filtered.length,
+                                        gridDelegate:
+                                            SliverGridDelegateWithFixedCrossAxisCount(
+                                          crossAxisCount: cols,
+                                          crossAxisSpacing: 12,
+                                          mainAxisSpacing: 12,
+                                          mainAxisExtent: 128,
+                                        ),
+                                        itemBuilder: (_, i) => _buildTenantCard(
+                                          context,
+                                          p,
+                                          filtered[i],
+                                          tenantFlatMap,
+                                          tenantBuildingMap,
+                                          isTenantMovedOut,
+                                          tenantPendingMap,
+                                          inGrid: true,
+                                        ),
                                       ),
-                                      itemBuilder: (_, i) => _buildTenantCard(
-                                        context,
-                                        p,
-                                        filtered[i],
-                                        tenantFlatMap,
-                                        tenantBuildingMap,
-                                        isTenantMovedOut,
-                                        tenantPendingMap,
-                                      ),
-                                    );
-                                  },
-                                ),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
                         ),
                       ],
                     ),
@@ -528,132 +565,423 @@ class _TenantsScreenState extends State<TenantsScreen> {
     );
   }
 
-  Widget _buildFilters(AppProvider p) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: AppTheme.cardBg,
-        border: Border(bottom: BorderSide(color: AppTheme.border)),
-      ),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      child: Column(
-        children: [
-          TextField(
-            controller: _searchCtrl,
-            decoration: InputDecoration(
-              hintText: 'Search name, phone or ID proof',
-              isDense: true,
-              prefixIcon: const Icon(Icons.search, size: 20),
-              suffixIcon: _searchCtrl.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.clear, size: 18),
-                      onPressed: () {
-                        _searchCtrl.clear();
-                        setState(() {});
-                      },
-                    )
-                  : null,
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            ),
-            onChanged: (_) => setState(() {}),
-          ),
-          const SizedBox(height: 10),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final propertyDropdown = p.buildings.isEmpty
-                  ? null
-                  : DropdownButtonFormField<int?>(
-                      initialValue: _filterBuilding,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Property',
-                        isDense: true,
-                        contentPadding:
-                            EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                      ),
-                      items: [
-                        const DropdownMenuItem(
-                          value: null,
-                          child: Text('All Properties',
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 13)),
+  String get _sortLabel {
+    switch (_sortBy) {
+      case 'building':
+        return 'Property';
+      case 'moved_out':
+        return 'Status';
+      default:
+        return 'Name';
+    }
+  }
+
+  int get _activeFilterCount {
+    int count = 0;
+    if (_filterBuilding != null) count++;
+    if (_showMovedOut) count++;
+    return count;
+  }
+
+  void _resetFilters() {
+    setState(() {
+      _filterBuilding = null;
+      _showMovedOut = false;
+      _sortBy = 'name';
+      _searchCtrl.clear();
+    });
+  }
+
+  Future<void> _showFilterSheet(AppProvider p) async {
+    int? tempBuilding = _filterBuilding;
+    bool tempMovedOut = _showMovedOut;
+
+    await R.showAdaptiveSheetOrDialog<void>(
+      context,
+      maxDialogWidth: 440,
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheet) {
+          final hasAny = tempBuilding != null || tempMovedOut;
+          return SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!R.isTablet(context)) AppTheme.sheetHandle(),
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        Text(
+                          'Filter Tenants',
+                          style: AppTheme.headingStyle(fontSize: 17),
                         ),
-                        ...p.buildings.map(
-                          (b) => DropdownMenuItem(
-                            value: b.id,
-                            child: Text(b.buildingName,
+                        if (hasAny)
+                          TextButton(
+                            onPressed: () {
+                              setSheet(() {
+                                tempBuilding = null;
+                                tempMovedOut = false;
+                              });
+                            },
+                            child: const Text('Reset Filters'),
+                          ),
+                      ],
+                    ),
+                    if (p.buildings.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<int?>(
+                        initialValue: tempBuilding,
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Property',
+                          prefixIcon: Icon(Icons.business_outlined),
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('All Properties'),
+                          ),
+                          ...p.buildings.map(
+                            (b) => DropdownMenuItem<int?>(
+                              value: b.id,
+                              child: Text(
+                                b.buildingName,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 13)),
+                              ),
+                            ),
+                          ),
+                        ],
+                        onChanged: (v) => setSheet(() => tempBuilding = v),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Tenant Status',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Active'),
+                          selected: !tempMovedOut,
+                          onSelected: (_) => setSheet(() => tempMovedOut = false),
+                        ),
+                        ChoiceChip(
+                          label: const Text('Moved Out'),
+                          selected: tempMovedOut,
+                          onSelected: (_) => setSheet(() => tempMovedOut = true),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () {
+                              setState(() {
+                                _filterBuilding = null;
+                                _showMovedOut = false;
+                              });
+                              Navigator.pop(sheetCtx);
+                            },
+                            child: const Text('Reset Filters'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: ElevatedButton(
+                            onPressed: () {
+                              setState(() {
+                                _filterBuilding = tempBuilding;
+                                _showMovedOut = tempMovedOut;
+                              });
+                              Navigator.pop(sheetCtx);
+                            },
+                            child: const Text('Apply'),
                           ),
                         ),
                       ],
-                      onChanged: (v) => setState(() => _filterBuilding = v),
-                    );
-              final sortDropdown = DropdownButtonFormField<String>(
-                initialValue: _sortBy,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Sort',
-                  isDense: true,
-                  contentPadding:
-                      EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    ),
+                  ],
                 ),
-                items: const [
-                  DropdownMenuItem(
-                    value: 'name',
-                    child: Text('Name',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13)),
-                  ),
-                  DropdownMenuItem(
-                    value: 'building',
-                    child: Text('Property',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13)),
-                  ),
-                  DropdownMenuItem(
-                    value: 'moved_out',
-                    child: Text('Status',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13)),
-                  ),
-                ],
-                onChanged: (v) => setState(() => _sortBy = v ?? 'name'),
-              );
-              final movedChip = FilterChip(
-                label: const Text('Moved Out', style: TextStyle(fontSize: 12)),
-                selected: _showMovedOut,
-                onSelected: (v) => setState(() => _showMovedOut = v),
-              );
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
 
-              if (constraints.maxWidth < 420 && propertyDropdown != null) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+  Widget _buildStatusPill({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(99),
+      onTap: onTap,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 32),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? AppTheme.lavender : AppTheme.cardBg,
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(
+            color: selected ? AppTheme.primary : AppTheme.border,
+          ),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+            color: selected ? AppTheme.primaryDark : AppTheme.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactHeader(
+    BuildContext context,
+    AppProvider p, {
+    required int filteredCount,
+    required int activeCount,
+    required int movedOutCount,
+  }) {
+    final filterCount = _activeFilterCount;
+    final showSortLabel = R.sw(context) >= 460;
+    final selectedBuildingName = _filterBuilding != null
+        ? p.getBuilding(_filterBuilding!)?.buildingName
+        : null;
+
+    return Padding(
+      key: const ValueKey('tenants_compact_header'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 40,
+                  child: TextField(
+                    controller: _searchCtrl,
+                    style: const TextStyle(fontSize: 13.5),
+                    decoration: InputDecoration(
+                      hintText: 'Search name, phone or ID proof',
+                      isDense: true,
+                      prefixIcon: const Icon(Icons.search, size: 19),
+                      prefixIconConstraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      suffixIcon: _searchCtrl.text.isNotEmpty
+                          ? IconButton(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 32,
+                                minHeight: 32,
+                              ),
+                              icon: const Icon(Icons.clear, size: 17),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() {});
+                              },
+                            )
+                          : null,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              PopupMenuButton<String>(
+                tooltip: 'Sort tenants',
+                initialValue: _sortBy,
+                onSelected: (v) => setState(() => _sortBy = v),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'name', child: Text('Name')),
+                  PopupMenuItem(value: 'building', child: Text('Property')),
+                  PopupMenuItem(value: 'moved_out', child: Text('Status')),
+                ],
+                child: Container(
+                  height: 40,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: showSortLabel ? 10 : 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _sortBy != 'name'
+                        ? AppTheme.lavender
+                        : AppTheme.cardBg,
+                    borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                    border: Border.all(
+                      color: _sortBy != 'name'
+                          ? AppTheme.lavenderBorder
+                          : AppTheme.border,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.sort_rounded,
+                        size: 18,
+                        color: AppTheme.primaryDark,
+                      ),
+                      if (showSortLabel) ...[
+                        const SizedBox(width: 5),
+                        Text(
+                          _sortLabel,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.primaryDark,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message: 'Filter tenants',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  onTap: () => _showFilterSheet(p),
+                  child: Container(
+                    height: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: filterCount > 0 ? AppTheme.lavender : AppTheme.cardBg,
+                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                      border: Border.all(
+                        color: filterCount > 0
+                            ? AppTheme.primary
+                            : AppTheme.border,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Expanded(child: propertyDropdown),
-                        const SizedBox(width: 8),
-                        Expanded(child: sortDropdown),
+                        Icon(
+                          Icons.tune_rounded,
+                          size: 18,
+                          color: filterCount > 0
+                              ? AppTheme.primary
+                              : AppTheme.primaryDark,
+                        ),
+                        if (filterCount > 0) ...[
+                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.primary,
+                              borderRadius: BorderRadius.circular(99),
+                            ),
+                            child: Text(
+                              '$filterCount',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    movedChip,
-                  ],
-                );
-              }
-              return Row(
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  if (propertyDropdown != null) ...[
-                    Expanded(child: propertyDropdown),
-                    const SizedBox(width: 8),
-                  ],
-                  Expanded(child: sortDropdown),
-                  const SizedBox(width: 8),
-                  movedChip,
+                  _buildStatusPill(
+                    label: 'Active ($activeCount)',
+                    selected: !_showMovedOut,
+                    onTap: () {
+                      if (_showMovedOut) setState(() => _showMovedOut = false);
+                    },
+                  ),
+                  _buildStatusPill(
+                    label: movedOutCount > 0
+                        ? 'Moved Out ($movedOutCount)'
+                        : 'Moved Out',
+                    selected: _showMovedOut,
+                    onTap: () {
+                      if (!_showMovedOut) setState(() => _showMovedOut = true);
+                    },
+                  ),
+                  if (filterCount > 0 ||
+                      _sortBy != 'name' ||
+                      _searchCtrl.text.isNotEmpty)
+                    InkWell(
+                      onTap: _resetFilters,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                        child: Text(
+                          'Reset',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.primary,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
-              );
-            },
+              ),
+              Text(
+                selectedBuildingName != null
+                    ? '$filteredCount · $selectedBuildingName'
+                    : '$filteredCount ${filteredCount == 1 ? 'tenant' : 'tenants'}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.textSecondary,
+                ),
+              ),
+            ],
           ),
         ],
       ),

@@ -1,3 +1,4 @@
+import '../widgets/lease_rates.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
@@ -265,7 +266,10 @@ class TenantDetailsScreen extends StatelessWidget {
                                       if (bldLabel.isEmpty) bldLabel = bld?.buildingName ?? '';
                                     }
                                   }
-                                  return ListTile(
+                                  final historicalDue = l.moveOutDate != null
+                                      ? p.computeLeaseDues(l).pendingRent
+                                      : 0.0;
+                                  return Column(children:[ListTile(
                                     dense: true,
                                     contentPadding: EdgeInsets.zero,
                                     title: Text(
@@ -292,7 +296,30 @@ class TenantDetailsScreen extends StatelessWidget {
                                         color: AppTheme.primaryDark,
                                       ),
                                     ),
-                                  );
+                                  ),
+                                  if(historicalDue>0.005 && l.id!=null)
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(bottom: 6),
+                                        child: OutlinedButton.icon(
+                                          onPressed: () => Navigator.push(
+                                            context,
+                                            MaterialPageRoute(
+                                              builder: (_) => CollectRentScreen(
+                                                leaseId: l.id!,
+                                                tenantName: t.name,
+                                                flatNo: flatLabel,
+                                                collectTotalPending: true,
+                                              ),
+                                            ),
+                                          ),
+                                          icon: const Icon(Icons.payments_outlined, size: 16),
+                                          label: Text('Settle Pending (₹${moneyInput(historicalDue)})'),
+                                        ),
+                                      ),
+                                    ),
+                                  if(l.moveOutDate!=null) LeaseRates(l)]);
                                 }).toList(),
                               ),
                               _infoCard(
@@ -318,7 +345,7 @@ class TenantDetailsScreen extends StatelessWidget {
                     return Column(
                       children: [
                         leftCol,
-                        if (rightCol != null) rightCol,
+                        ?rightCol,
                       ],
                     );
                   },
@@ -438,6 +465,7 @@ class TenantDetailsScreen extends StatelessWidget {
           _row('Flat', al.flatNumber ?? '-'),
           _row('Building', al.buildingName ?? '-'),
           _row('Monthly Rent', '₹${monthlyRent.toStringAsFixed(0)}', isMoney: true),
+          LeaseRates(provider.getLease(al.id!)!),
           _row('Security Deposit', '₹${al.securityDeposit.toStringAsFixed(0)}',
               isMoney: true),
           if (al.advanceMonths > 0) _row('Advance Months', '${al.advanceMonths} mo'),
@@ -641,7 +669,7 @@ class TenantDetailsScreen extends StatelessWidget {
                 try {
                   await p.moveOut(
                     lease.id!,
-                    DateTime.now().toIso8601String().split('T')[0],
+                    isoDay(indiaNow()),
                   );
                   if (!dCtx.mounted) return;
                   Navigator.pop(dCtx);
@@ -861,13 +889,11 @@ class _PaymentHistoryState extends State<_PaymentHistory> {
         ...visible.asMap().entries.map((entry) {
           final index = entry.key;
           final pmt = entry.value;
-          final lease = p.getLease(pmt.leaseId);
-          final originalRent =
-              pmt.monthlyRent ?? (lease != null ? p.rentFor(lease) : null);
+          final originalRent=pmt.monthlyRent;
           final periodLabel = (pmt.month >= 1 && pmt.month <= 12)
               ? '${monthNames[pmt.month - 1]} ${pmt.year}'
               : '${pmt.month}/${pmt.year}';
-          final statusLabel = pmt.settled
+          final statusLabel = pmt.advanceOnly ? "Advance" : pmt.settled
               ? 'Settled'
               : (pmt.status == 'paid'
                   ? 'Paid'
@@ -978,6 +1004,7 @@ class _PaymentHistoryState extends State<_PaymentHistory> {
                           color: AppTheme.textPrimary,
                         ),
                       ),
+                    if(pmt.advance>0) Text('Rent settled by cash: ₹${moneyInput(pmt.rentCash)}'),
                     if (pmt.balance > 0)
                       Text(
                         'Remaining Balance: ₹${pmt.balance.toStringAsFixed(0)}',
@@ -987,9 +1014,9 @@ class _PaymentHistoryState extends State<_PaymentHistory> {
                           color: AppTheme.danger,
                         ),
                       )
-                    else if (pmt.balance < 0)
+                    else if (pmt.advance > 0)
                       Text(
-                        'Advance Payment: ₹${(-pmt.balance).toStringAsFixed(0)}',
+                        'Advance Payment: ₹${moneyInput(pmt.advance)}',
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,

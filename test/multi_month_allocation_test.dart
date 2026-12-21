@@ -183,7 +183,7 @@ void main() {
       AppConfig.setOverrideForTesting(null);
     });
 
-    Future<({Flat flat, Lease lease})> _createNineMonthsPendingLease(
+    Future<({Flat flat, Lease lease})> createNineMonthsPendingLease(
       WidgetTester tester,
     ) async {
       final now = DateTime.now();
@@ -230,7 +230,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final created = await _createNineMonthsPendingLease(tester);
+      final created = await createNineMonthsPendingLease(tester);
       final flat = created.flat;
       final lease = created.lease;
 
@@ -251,7 +251,9 @@ void main() {
       // 2. Tap flat -> tap Collect Rent -> defaults to Selected Month (15000), Total Pending available
       await tester.tap(tile);
       await _pumpBounded(tester);
-      await tester.tap(find.text('Collect Rent').last);
+      await tester.drag(find.byType(DraggableScrollableSheet),const Offset(0,-350));
+      await _pumpBounded(tester);
+      await tester.tap(find.text('Collect Rent').hitTestable());
       await _pumpBounded(tester);
 
       expect(find.widgetWithText(TextFormField, '15000'), findsOneWidget);
@@ -275,7 +277,7 @@ void main() {
       await tester.runAsync(() => app.flushPersistence());
       await _pumpBounded(tester);
 
-      expect(find.text('Rent Receipt'), findsOneWidget);
+      expect(find.text('Payment Receipt'), findsOneWidget);
       expect(find.text('₹135000'), findsWidgets);
       expect(find.text('Advance Payment'), findsNothing);
 
@@ -308,7 +310,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final created = await _createNineMonthsPendingLease(tester);
+      final created = await createNineMonthsPendingLease(tester);
       await tester.pumpWidget(
         _wrapWithProviders(
           app,
@@ -347,7 +349,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final created = await _createNineMonthsPendingLease(tester);
+      final created = await createNineMonthsPendingLease(tester);
       await tester.pumpWidget(
         _wrapWithProviders(
           app,
@@ -369,6 +371,10 @@ void main() {
       await tester.ensureVisible(recordBtn);
       await tester.tap(recordBtn);
       await tester.runAsync(() => app.flushPersistence());
+      await _pumpBounded(tester);
+      expect(find.text('Confirm Advance Payment'),findsOneWidget);
+      expect(app.getPaymentsByLease(created.lease.id!),isEmpty);
+      await tester.tap(find.text('Confirm Payment'));
       await _pumpBounded(tester);
 
       await tester.tap(find.text('Close'));

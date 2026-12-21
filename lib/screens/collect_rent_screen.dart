@@ -38,19 +38,23 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
   int? _flatId;
   int? _leaseId;
   Lease? _lease;
+  int _paymentCount = 0;
   final _amountCtrl = TextEditingController();
   final _discountCtrl = TextEditingController();
   final _dateCtrl = TextEditingController();
   String _method = 'Cash';
-  String _date = DateTime.now().toIso8601String().split('T')[0];
-  int _payMonth = DateTime.now().month;
-  int _payYear = DateTime.now().year;
+  String _date = indiaNow().toIso8601String().split('T')[0];
+  int _payMonth = indiaNow().month;
+  int _payYear = indiaNow().year;
   CollectionScope _scope = CollectionScope.selectedMonth;
   bool _submitting = false;
+  bool _confirming = false;
   bool _showingReceipt = false;
   bool _receiptFailed = false;
   bool _amountManuallyEdited = false;
   List<RentPayment> _recordedPayments = const [];
+  CollectionPreview? _savedPreview;
+  MultiPeriodCollectionPreview? _savedMulti;
   String? _recordedPeriodLabel;
   double? _recordedOriginalTotal;
   double? _recordedNetPayable;
@@ -106,11 +110,12 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
         );
       }
       _lease = l;
+      if (l.id != null) _paymentCount = p.getPaymentsByLease(l.id!).length;
       _flatId = l.flatId;
       final flat = p.getFlat(l.flatId);
       if (flat != null) _buildingId = flat.buildingId;
       if (l.id != null && l.leaseStart.isNotEmpty) {
-        final now = DateTime.now();
+        final now = indiaNow();
         final startParts = l.leaseStart.split('-');
         final startMonth = startParts.length >= 2
             ? int.tryParse(startParts[1]) ?? 1
@@ -135,7 +140,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
       }
       if (widget.amount != null) {
         _amountManuallyEdited = true;
-        _amountCtrl.text = widget.amount!.toStringAsFixed(0);
+        _amountCtrl.text = moneyInput(widget.amount!);
       } else if (l.id != null) {
         _syncSuggestedAmount(p, force: true);
       }
@@ -182,12 +187,12 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
     if (_scope == CollectionScope.totalOutstanding) {
       final multi = _multiPreviewFor(p, _lease!);
       if (multi.totalOutstanding > 0) {
-        _amountCtrl.text = multi.netPayable.toStringAsFixed(0);
+        _amountCtrl.text = moneyInput(multi.netPayable);
         return;
       }
     }
     final preview = _previewFor(p, _lease!);
-    _amountCtrl.text = preview.remainingPayableBeforeEntry.toStringAsFixed(0);
+    _amountCtrl.text = moneyInput(preview.remainingPayableBeforeEntry);
   }
 
   @override
@@ -201,7 +206,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
   /// The payment date follows the period being paid for, so collecting an old
   /// month does not stamp today's date on the receipt.
   void _syncDateToPeriod() {
-    final now = DateTime.now();
+    final now = indiaNow();
     final lastDay = DateTime(_payYear, _payMonth + 1, 0).day;
     final day = (_payYear == now.year && _payMonth == now.month)
         ? now.day
@@ -214,7 +219,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
   Future<void> _pickDate() async {
     final d = await showDatePicker(
       context: context,
-      initialDate: DateFormatters.tryParseDate(_date) ?? DateTime.now(),
+      initialDate: DateFormatters.tryParseDate(_date) ?? indiaNow(),
       firstDate: DateTime(2020),
       lastDate: DateTime(2030),
     );
@@ -222,6 +227,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
       setState(() {
         _date = DateFormatters.toStorageDate(d);
         _dateCtrl.text = DateFormatters.formatDate(d);
+        _resetRequestKey();
       });
     }
   }
@@ -267,7 +273,8 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
         flatId: activeLease.flatId,
         leaseStart: activeLease.leaseStart,
         leaseEnd: activeLease.leaseEnd,
-        monthlyRent: flat.monthlyRent,
+        monthlyRent: activeLease.monthlyRent,
+        changes: activeLease.changes,
         advanceMonths: activeLease.advanceMonths,
         securityDeposit: activeLease.securityDeposit,
         moveOutDate: activeLease.moveOutDate,
@@ -286,7 +293,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
         buildingId: building.id ?? activeLease.buildingId,
       );
     }
-    final now = DateTime.now();
+    final now = indiaNow();
     final leaseStartParts = activeLease.leaseStart.split('-');
     final leaseStartMonth = leaseStartParts.length >= 2
         ? int.tryParse(leaseStartParts[1]) ?? 1
@@ -303,17 +310,20 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
     setState(() {
       _leaseId = activeLease.id;
       _lease = activeLease;
+      _paymentCount = p.getPaymentsByLease(activeLease.id!).length;
       _recordedPayments = const [];
+      _savedPreview = null;
+      _savedMulti = null;
       _payMonth = oldestPending.month;
       _payYear = oldestPending.year;
       _scope = CollectionScope.selectedMonth;
-      _syncSuggestedAmount(p, force: true);
+      _resetPeriod(p);
       _syncDateToPeriod();
     });
   }
 
   double _monthDue(AppProvider p, Lease lease, int m, int y) {
-    final rent = p.rentFor(lease);
+    final rent = lease.rate(DateTime(y, m));
     final monthPmts = p.payments.where(
       (pmt) => pmt.leaseId == lease.id && pmt.month == m && pmt.year == y,
     );
@@ -327,20 +337,23 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
     int startMonth,
     int startYear,
   ) {
-    final now = DateTime.now();
+    final now = indiaNow();
+    final moveOut = DateTime.tryParse(lease.moveOutDate ?? '');
+    final endCap = moveOut != null && moveOut.isBefore(now) ? moveOut : now;
     final leasePayments = p.payments
         .where((pmt) => pmt.leaseId == lease.id)
         .toList();
-    // Money received before the lease began is advance credit.
-    double carryForward = leasePayments
-        .where(
-          (pmt) =>
-              pmt.year < startYear ||
-              (pmt.year == startYear && pmt.month < startMonth),
-        )
-        .fold<double>(0, (s, pmt) => s + pmt.amountPaid);
+    // Move-in advance rent and money received before the lease began are opening credit.
+    double carryForward = RentCalculator.openingAdvanceCredit(lease) +
+        leasePayments
+            .where(
+              (pmt) =>
+                  pmt.year < startYear ||
+                  (pmt.year == startYear && pmt.month < startMonth),
+            )
+            .fold<double>(0, (s, pmt) => s + pmt.amountPaid);
     final totalMonths =
-        ((now.year - startYear) * 12) + (now.month - startMonth) + 1;
+        ((endCap.year - startYear) * 12) + (endCap.month - startMonth) + 1;
     for (int i = 0; i < totalMonths; i++) {
       final m = ((startMonth + i - 1) % 12) + 1;
       final y = startYear + ((startMonth + i - 1) ~/ 12);
@@ -349,8 +362,11 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
           .fold<double>(0, (s, pmt) => s + pmt.amountPaid);
       final available = monthTotal + carryForward;
       final monthDue = _monthDue(p, lease, m, y);
-      if (available + 0.5 < monthDue) return (month: m, year: y);
+      if (available + 0.005 < monthDue) return (month: m, year: y);
       carryForward = available - monthDue;
+    }
+    if (moveOut != null) {
+      return (month: moveOut.month, year: moveOut.year);
     }
     // Everything up to now is covered — default to the next period (or the
     // lease start if it has not begun yet).
@@ -360,8 +376,105 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
     return (month: candidate.month, year: candidate.year);
   }
 
+  bool _advanceOnly = false;
+  String _requestKey = newPaymentKey();
+
+  void _resetRequestKey() {
+    _requestKey = newPaymentKey();
+  }
+
+  void _resetPeriod(AppProvider p) {
+    _advanceOnly = false;
+    _discountCtrl.clear();
+    _syncSuggestedAmount(p, force: true);
+    _syncDateToPeriod();
+    _resetRequestKey();
+  }
+
+  void _review(AppProvider p) {
+    if (!mounted) return;
+    final fresh = p.getLease(_leaseId!);
+    setState(() {
+      _lease = fresh;
+      _paymentCount = p.getPaymentsByLease(_leaseId!).length;
+      _scope = CollectionScope.selectedMonth;
+      _resetPeriod(p);
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Lease or payments changed. Review the refreshed balance before continuing.',
+        ),
+      ),
+    );
+  }
+
+  bool _stale(AppProvider p) {
+    final fresh = p.getLease(_leaseId!);
+    return fresh == null ||
+        fresh.moveOutDate != _lease?.moveOutDate ||
+        fresh.leaseStart != _lease?.leaseStart ||
+        !identical(fresh.changes, _lease?.changes) ||
+        p.getPaymentsByLease(_leaseId!).length != _paymentCount;
+  }
+
+  Future<bool> _confirmAdvance(
+    double cash,
+    double advance,
+    DateTime period,
+  ) async {
+    final first = DateTime(period.year, period.month + 1);
+    final scope = _scope == CollectionScope.totalOutstanding
+        ? 'Total Pending, oldest unpaid month first'
+        : '${_monthNames[period.month - 1]} ${period.year} only';
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            title: const Text('Confirm Advance Payment'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${_lease!.tenantName ?? "Tenant"} · ${_lease!.flatNumber ?? ""}',
+                ),
+                const SizedBox(height: 12),
+                _row('Cash received', '₹${moneyInput(cash)}', isMoney: true),
+                _row(
+                  'Rent settled by cash',
+                  '₹${moneyInput(cash - advance)}',
+                  isMoney: true,
+                ),
+                _row(
+                  'Advance credit',
+                  '₹${moneyInput(advance)}',
+                  isMoney: true,
+                  valueColor: AppTheme.primary,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Rent allocation: $scope. Credit applies to unpaid rent from ${_monthNames[first.month - 1]} ${first.year} onward on this lease. Earlier arrears stay unchanged.',
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Confirm Payment'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
   Future<void> _save() async {
-    if (_submitting || _showingReceipt) return;
+    if (_submitting || _confirming || _showingReceipt) return;
     if (_recordedPayments.isNotEmpty) {
       await _presentReceipt();
       return;
@@ -390,18 +503,25 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
     }
 
     final rawPaidText = _amountCtrl.text.trim();
-    final amountPaid = double.tryParse(rawPaidText) ?? 0;
+    final amountPaid = double.tryParse(rawPaidText) ?? -1;
     final discountText = _discountCtrl.text.trim();
     final rawDiscount = discountText.isEmpty
         ? 0.0
         : (double.tryParse(discountText) ?? -1);
-    final rent = p.rentFor(_lease!);
+    if (_stale(p)) {
+      _review(p);
+      return;
+    }
+    final rent = _lease!.rate(DateTime(_payYear, _payMonth));
     final leasePayments = p.getPaymentsByLease(_lease!.id!);
 
-    if (rawDiscount < 0) {
+    if ((rawDiscount != 0 && !validRent(rawDiscount)) ||
+        (amountPaid != 0 && !validRent(amountPaid))) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Discount cannot be negative'),
+          content: Text(
+            'Enter valid non-negative amounts with up to two decimal places.',
+          ),
           backgroundColor: AppTheme.danger,
         ),
       );
@@ -420,8 +540,17 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Discount cannot exceed total outstanding (₹${multi.totalOutstanding.toStringAsFixed(0)})',
+              'Discount cannot exceed total outstanding (₹${moneyInput(multi.totalOutstanding)})',
             ),
+            backgroundColor: AppTheme.danger,
+          ),
+        );
+        return;
+      }
+      if (_lease!.moveOutDate != null && multi.genuineAdvance > 0.005) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Cannot collect advance payment after move-out.'),
             backgroundColor: AppTheme.danger,
           ),
         );
@@ -442,21 +571,35 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
             .where((a) => a.allocatedPaid > 0 || a.newDiscount > 0)
             .toList();
         final batch = <RentPayment>[];
-        if (activeAllocations.isEmpty) {
+        if (activeAllocations.isEmpty) return;
+        for (int i = 0; i < activeAllocations.length; i++) {
+          final a = activeAllocations[i];
+          final isLast = i == activeAllocations.length - 1;
+          final extraAdvance = isLast ? multi.genuineAdvance : 0.0;
+          final paidForRow = a.allocatedPaid + extraAdvance;
+          final rowBalance = a.remainingAfter;
+          final rowStatus = paidForRow >= a.netPayable
+              ? 'paid'
+              : (paidForRow > 0 ? 'partial' : 'not_paid');
+          final rowSettled =
+              (a.previousDiscount + a.newDiscount) > 0 &&
+              paidForRow >= a.netPayable;
           batch.add(
             RentPayment(
               leaseId: _leaseId!,
-              month: _payMonth,
-              year: _payYear,
-              amount: 0,
-              amountPaid: amountPaid,
-              balance: -amountPaid,
+              month: a.month,
+              year: a.year,
+              amount: a.netPayable,
+              amountPaid: paidForRow,
+              advanceCredit: extraAdvance,
+              paymentKey: '${_requestKey}_$i',
+              balance: rowBalance,
               paymentDate: _date,
               paymentMethod: _method,
-              status: 'paid',
-              settled: false,
-              discount: 0,
-              monthlyRent: rent,
+              status: rowStatus,
+              settled: rowSettled,
+              discount: a.newDiscount,
+              monthlyRent: a.originalRent,
               tenantId: _lease!.tenantId,
               flatId: _lease!.flatId,
               buildingId: _lease!.buildingId,
@@ -465,48 +608,29 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
               buildingName: _lease!.buildingName,
             ),
           );
-        } else {
-          for (int i = 0; i < activeAllocations.length; i++) {
-            final a = activeAllocations[i];
-            final isLast = i == activeAllocations.length - 1;
-            final extraAdvance = isLast ? multi.genuineAdvance : 0.0;
-            final paidForRow = a.allocatedPaid + extraAdvance;
-            final rowBalance = a.netPayable - paidForRow;
-            final rowStatus = paidForRow >= a.netPayable
-                ? 'paid'
-                : (paidForRow > 0 ? 'partial' : 'not_paid');
-            final rowSettled =
-                (a.previousDiscount + a.newDiscount) > 0 &&
-                paidForRow >= a.netPayable;
-            batch.add(
-              RentPayment(
-                leaseId: _leaseId!,
-                month: a.month,
-                year: a.year,
-                amount: a.netPayable,
-                amountPaid: paidForRow,
-                balance: rowBalance,
-                paymentDate: _date,
-                paymentMethod: _method,
-                status: rowStatus,
-                settled: rowSettled,
-                discount: a.newDiscount,
-                monthlyRent: rent,
-                tenantId: _lease!.tenantId,
-                flatId: _lease!.flatId,
-                buildingId: _lease!.buildingId,
-                tenantName: _lease!.tenantName,
-                flatNumber: _lease!.flatNumber,
-                buildingName: _lease!.buildingName,
-              ),
-            );
-          }
         }
 
-        setState(() => _submitting = true);
+        _confirming = true;
         try {
+          if (multi.genuineAdvance > 0.005) {
+            final last = batch.last;
+            if (!await _confirmAdvance(
+                  amountPaid,
+                  multi.genuineAdvance,
+                  DateTime(last.year, last.month),
+                ) ||
+                !mounted) {
+              return;
+            }
+            if (_stale(p)) {
+              _review(p);
+              return;
+            }
+          }
+          setState(() => _submitting = true);
           final saved = await p.addPaymentsBatch(batch);
           _recordedPayments = saved;
+          _savedMulti = multi;
           _recordedOriginalTotal = multi.totalOutstanding;
           _recordedNetPayable = multi.netPayable;
           _recordedAmountPaid = amountPaid;
@@ -528,6 +652,9 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
           } else {
             _recordedPeriodLabel = '$_payMonth/$_payYear';
           }
+        } on PaymentReview {
+          _review(p);
+          return;
         } catch (e) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -539,6 +666,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
           }
           return;
         } finally {
+          _confirming = false;
           if (mounted) setState(() => _submitting = false);
         }
       }
@@ -556,8 +684,22 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Discount cannot exceed eligible remaining rent (₹${preview.maxNewDiscount.toStringAsFixed(0)})',
+              'Discount cannot exceed eligible remaining rent (₹${moneyInput(preview.maxNewDiscount)})',
             ),
+            backgroundColor: AppTheme.danger,
+          ),
+        );
+        return;
+      }
+      if (preview.originalRent <= 0 ||
+          preview.settled != _advanceOnly ||
+          (_advanceOnly && (amountPaid <= 0 || _lease!.moveOutDate != null))) {
+        return;
+      }
+      if (_lease!.moveOutDate != null && preview.advancePayment > 0.005) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Cannot collect advance payment after move-out.'),
             backgroundColor: AppTheme.danger,
           ),
         );
@@ -575,7 +717,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
       }
 
       final netPayable = preview.remainingPayableBeforeEntry;
-      final balance = netPayable - amountPaid;
+      final balance = preview.remainingBalance;
       final status = amountPaid >= netPayable
           ? 'paid'
           : (amountPaid > 0 ? 'partial' : 'not_paid');
@@ -586,8 +728,23 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
       // If this form submission already persisted a payment (for example before
       // a receipt presentation failure), never record a duplicate transaction.
       if (_recordedPayments.isEmpty) {
-        setState(() => _submitting = true);
+        _confirming = true;
         try {
+          if (preview.advancePayment > 0.005) {
+            if (!await _confirmAdvance(
+                  amountPaid,
+                  preview.advancePayment,
+                  DateTime(_payYear, _payMonth),
+                ) ||
+                !mounted) {
+              return;
+            }
+            if (_stale(p)) {
+              _review(p);
+              return;
+            }
+          }
+          setState(() => _submitting = true);
           final saved = await p.addPayment(
             RentPayment(
               leaseId: _leaseId!,
@@ -595,6 +752,8 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
               year: _payYear,
               amount: netPayable,
               amountPaid: amountPaid,
+              advanceCredit: preview.advancePayment,
+              paymentKey: _requestKey,
               balance: balance,
               paymentDate: _date,
               paymentMethod: _method,
@@ -611,13 +770,21 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
             ),
           );
           _recordedPayments = [saved];
+          _savedPreview = preview;
           _recordedPeriodLabel = '$_payMonth/$_payYear';
           _recordedOriginalTotal = rent;
           _recordedNetPayable = netPayable;
           _recordedAmountPaid = amountPaid;
           _recordedDiscount = rawDiscount;
-          _recordedBalance = saved.balance;
-          _recordedStatus = isSettled ? 'settled' : status;
+          _recordedBalance = saved.receiptBalance;
+          _recordedStatus = _advanceOnly
+              ? 'advance'
+              : isSettled
+              ? 'settled'
+              : status;
+        } on PaymentReview {
+          _review(p);
+          return;
         } catch (_) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -629,6 +796,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
           }
           return;
         } finally {
+          _confirming = false;
           if (mounted) setState(() => _submitting = false);
         }
       }
@@ -648,15 +816,6 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
       _receiptFailed = false;
     });
 
-    if (!p.isOnline) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Payment recorded offline — queued for sync'),
-          backgroundColor: AppTheme.warning,
-        ),
-      );
-    }
-
     final resolvedPeriod = _recordedPayments.length > 1
         ? (_recordedPeriodLabel ??
               ReceiptData.formatPeriod(recorded.month, recorded.year))
@@ -670,7 +829,8 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
       amountPaid: _recordedAmountPaid ?? recorded.amountPaid,
       discount: _recordedDiscount ?? recorded.discount,
       balance: _recordedBalance ?? recorded.balance,
-      status: _recordedStatus ?? (recorded.settled ? 'settled' : recorded.status),
+      status:
+          _recordedStatus ?? (recorded.settled ? 'settled' : recorded.status),
       date: recorded.paymentDate,
       method: recorded.paymentMethod,
       buildingName: recorded.buildingName ?? _lease?.buildingName,
@@ -728,15 +888,20 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
         ? p.computeLeaseDues(selectedLease)
         : null;
     final preview = selectedLease != null
-        ? _previewFor(p, selectedLease)
+        ? _savedPreview ?? _previewFor(p, selectedLease)
         : null;
     final multiPreview = selectedLease != null
-        ? _multiPreviewFor(p, selectedLease)
+        ? _savedMulti ?? _multiPreviewFor(p, selectedLease)
         : null;
     final isTotalScope =
         _scope == CollectionScope.totalOutstanding &&
         multiPreview != null &&
         multiPreview.totalOutstanding > 0;
+    final outsideLease =
+        !isTotalScope && preview != null && preview.originalRent <= 0;
+    final settled =
+        !isTotalScope && preview != null && preview.settled && !outsideLease;
+    final blocked = outsideLease || (settled && !_advanceOnly);
     final rentAmount = preview?.originalRent ?? 0.0;
     final enteredDiscountRaw = double.tryParse(_discountCtrl.text.trim()) ?? 0;
     final maxDiscountAllowed = isTotalScope
@@ -763,35 +928,38 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                 final emptyBanner =
                     (widget.leaseId == null && !hasOccupiedFlats)
                     ? (p.loading && p.flats.isEmpty
-                        ? Container(
-                            margin: const EdgeInsets.only(bottom: 14),
-                            alignment: Alignment.centerLeft,
-                            child: const InlineLoadingPill(
-                              message: 'Loading occupied flats...',
-                            ),
-                          )
-                        : Container(
-                            margin: const EdgeInsets.only(bottom: 14),
-                            decoration: AppTheme.cardDecoration(
-                              radius: AppTheme.radiusLg,
-                            ),
-                            padding: const EdgeInsets.all(16),
-                            child: const Row(
-                              children: [
-                                Icon(Icons.info_outline, color: AppTheme.warning),
-                                SizedBox(width: 10),
-                                Expanded(
-                                  child: Text(
-                                    'No occupied flats available. Move a tenant into a vacant flat first.',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: AppTheme.textSecondary,
+                          ? Container(
+                              margin: const EdgeInsets.only(bottom: 14),
+                              alignment: Alignment.centerLeft,
+                              child: const InlineLoadingPill(
+                                message: 'Loading occupied flats...',
+                              ),
+                            )
+                          : Container(
+                              margin: const EdgeInsets.only(bottom: 14),
+                              decoration: AppTheme.cardDecoration(
+                                radius: AppTheme.radiusLg,
+                              ),
+                              padding: const EdgeInsets.all(16),
+                              child: const Row(
+                                children: [
+                                  Icon(
+                                    Icons.info_outline,
+                                    color: AppTheme.warning,
+                                  ),
+                                  SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'No occupied flats available. Move a tenant into a vacant flat first.',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: AppTheme.textSecondary,
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
-                            ),
-                          ))
+                                ],
+                              ),
+                            ))
                     : null;
 
                 final propertyCard = (widget.leaseId == null)
@@ -930,7 +1098,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                                   ),
                                   _row(
                                     'Monthly Rent',
-                                    '₹${rentAmount.toStringAsFixed(0)}/mo',
+                                    '₹${moneyInput(rentAmount)}/mo',
                                     isMoney: true,
                                   ),
                                   _row(
@@ -943,23 +1111,41 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                                       preview != null &&
                                       preview.alreadyPaid > 0)
                                     _row(
-                                      'Already Recorded (${_monthNames[_payMonth - 1]})',
-                                      '₹${preview.alreadyPaid.toStringAsFixed(0)}',
+                                      'Previously settled (${_monthNames[_payMonth - 1]})',
+                                      '₹${moneyInput(preview.alreadyPaid)}',
                                       isMoney: true,
                                       valueColor: AppTheme.info,
                                     ),
+                                  if (!isTotalScope && preview != null) ...[
+                                    if (preview.previousDiscount > 0)
+                                      _row(
+                                        'Discount granted',
+                                        '₹${moneyInput(preview.previousDiscount)}',
+                                        isMoney: true,
+                                      ),
+                                    if (preview.appliedCredit > 0)
+                                      _row(
+                                        'Prior credit applied',
+                                        '₹${moneyInput(preview.appliedCredit)}',
+                                        isMoney: true,
+                                      ),
+                                    _row(
+                                      'Remaining payable',
+                                      '₹${moneyInput(preview.maxNewDiscount)}',
+                                      isMoney: true,
+                                    ),
+                                  ],
                                   if (dues != null && dues.pendingRent > 0)
                                     _row(
                                       'Total Pending Rent',
-                                      '₹${dues.pendingRent.toStringAsFixed(0)}',
+                                      '₹${moneyInput(dues.pendingRent)}',
                                       isMoney: true,
                                       valueColor: AppTheme.danger,
-                                    )
-                                  else if (dues != null &&
-                                      dues.advanceAmount > 0)
+                                    ),
+                                  if (dues != null && dues.advanceAmount > 0)
                                     _row(
                                       'Advance Credit',
-                                      '₹${dues.advanceAmount.toStringAsFixed(0)}',
+                                      '₹${moneyInput(dues.advanceAmount)}',
                                       isMoney: true,
                                       valueColor: AppTheme.info,
                                     ),
@@ -976,7 +1162,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                                     ButtonSegment<CollectionScope>(
                                       value: CollectionScope.totalOutstanding,
                                       label: Text(
-                                        'Total Pending (₹${multiPreview.totalOutstanding.toStringAsFixed(0)})',
+                                        'Total Pending (₹${moneyInput(multiPreview.totalOutstanding)})',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                       ),
@@ -994,7 +1180,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                                   onSelectionChanged: (sel) {
                                     setState(() {
                                       _scope = sel.first;
-                                      _syncSuggestedAmount(p, force: true);
+                                      _resetPeriod(p);
                                     });
                                   },
                                 ),
@@ -1022,6 +1208,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                         LayoutBuilder(
                           builder: (context, constraints) {
                             final monthField = DropdownButtonFormField<int>(
+                              key: ValueKey('month-$_payMonth'),
                               initialValue: _payMonth,
                               isExpanded: true,
                               decoration: const InputDecoration(
@@ -1043,12 +1230,12 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                                 if (v == null) return;
                                 setState(() {
                                   _payMonth = v;
-                                  _syncSuggestedAmount(p);
-                                  _syncDateToPeriod();
+                                  _resetPeriod(p);
                                 });
                               },
                             );
                             final yearField = DropdownButtonFormField<int>(
+                              key: ValueKey('year-$_payYear'),
                               initialValue: _payYear,
                               isExpanded: true,
                               decoration: const InputDecoration(
@@ -1069,8 +1256,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                                 if (v == null) return;
                                 setState(() {
                                   _payYear = v;
-                                  _syncSuggestedAmount(p);
-                                  _syncDateToPeriod();
+                                  _resetPeriod(p);
                                 });
                               },
                             );
@@ -1098,92 +1284,162 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                         ),
                         const SizedBox(height: 12),
                       ],
-                      TextFormField(
-                        controller: _amountCtrl,
-                        textInputAction: TextInputAction.next,
-                        decoration: InputDecoration(
-                          labelText: 'Amount Paid (₹) *',
-                          prefixIcon: const Icon(Icons.currency_rupee),
-                          suffixIcon:
-                              (selectedLease != null &&
-                                  _amountManuallyEdited &&
-                                  ((isTotalScope
-                                          ? (multiPreview.amountPaid -
-                                                    multiPreview.netPayable)
-                                                .abs()
-                                          : ((preview?.amountPaid ?? 0) -
-                                                    (preview?.remainingPayableBeforeEntry ??
-                                                        0))
-                                                .abs()) >
-                                      0.5))
-                              ? TextButton(
-                                  onPressed: () => setState(
-                                    () => _syncSuggestedAmount(p, force: true),
-                                  ),
-                                  child: Text(
-                                    'Full ₹${(isTotalScope ? multiPreview.netPayable : preview!.remainingPayableBeforeEntry).toStringAsFixed(0)}',
-                                  ),
-                                )
-                              : null,
-                        ),
-                        keyboardType: TextInputType.number,
-                        onChanged: (_) =>
-                            setState(() => _amountManuallyEdited = true),
-                      ),
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        controller: _discountCtrl,
-                        textInputAction: TextInputAction.done,
-                        decoration: InputDecoration(
-                          labelText: 'Discount (₹, optional)',
-                          prefixIcon: const Icon(Icons.discount_outlined),
-                          helperText: selectedLease != null
-                              ? 'Waived from rent (max ₹${maxDiscountAllowed.toStringAsFixed(0)})'
-                              : 'Waived from this month\'s rent',
-                          errorText: discountInvalid
-                              ? 'Must be ₹0 – ₹${maxDiscountAllowed.toStringAsFixed(0)}'
-                              : null,
-                        ),
-                        keyboardType: TextInputType.number,
-                        onChanged: (_) =>
-                            setState(() => _syncSuggestedAmount(p)),
-                      ),
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<String>(
-                        initialValue: _method,
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Payment Method',
-                          prefixIcon: Icon(Icons.payment),
-                        ),
-                        items:
-                            ['Cash', 'Bank Transfer', 'Cheque', 'UPI', 'Other']
-                                .map(
-                                  (m) => DropdownMenuItem(
-                                    value: m,
-                                    child: Text(
-                                      m,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                        onChanged: (v) => setState(() => _method = v!),
-                      ),
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        readOnly: true,
-                        controller: _dateCtrl,
-                        onTap: _pickDate,
-                        decoration: InputDecoration(
-                          labelText: 'Payment Date',
-                          prefixIcon: const Icon(Icons.date_range),
-                          suffixIcon: IconButton(
-                            icon: const Icon(Icons.calendar_month),
-                            onPressed: _pickDate,
+                      if (outsideLease)
+                        const Text('Choose a month within this lease.')
+                      else if (settled) ...[
+                        const Text(
+                          'Rent Already Settled',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.success,
                           ),
                         ),
-                      ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          "This month's rent has been fully settled. Select another rental month or record an advance payment.",
+                        ),
+                        Wrap(
+                          children: [
+                            TextButton(
+                              onPressed: () {
+                                setState(() {
+                                  final d = DateTime(_payYear, _payMonth + 1);
+                                  _payMonth = d.month;
+                                  _payYear = d.year;
+                                  _resetPeriod(p);
+                                });
+                              },
+                              child: const Text('Select Another Month'),
+                            ),
+                            if (selectedLease?.moveOutDate == null)
+                              TextButton(
+                                onPressed: () {
+                                  setState(() {
+                                    _advanceOnly = !_advanceOnly;
+                                    _amountCtrl.clear();
+                                    _discountCtrl.clear();
+                                    _date = isoDay(indiaNow());
+                                    _dateCtrl.text = DateFormatters.formatDate(
+                                      _date,
+                                    );
+                                    _resetRequestKey();
+                                  });
+                                },
+                                child: Text(
+                                  _advanceOnly
+                                      ? 'Cancel Advance'
+                                      : 'Record Advance Payment',
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                      if (!blocked) ...[
+                        TextFormField(
+                          controller: _amountCtrl,
+                          textInputAction: TextInputAction.next,
+                          decoration: InputDecoration(
+                            labelText: _advanceOnly
+                                ? 'Advance Amount (₹) *'
+                                : 'Amount Paid (₹) *',
+                            prefixIcon: const Icon(Icons.currency_rupee),
+                            suffixIcon:
+                                (!_advanceOnly &&
+                                    selectedLease != null &&
+                                    _amountManuallyEdited &&
+                                    ((isTotalScope
+                                            ? (multiPreview.amountPaid -
+                                                      multiPreview.netPayable)
+                                                  .abs()
+                                            : ((preview?.amountPaid ?? 0) -
+                                                      (preview?.remainingPayableBeforeEntry ??
+                                                          0))
+                                                  .abs()) >
+                                        0.5))
+                                ? TextButton(
+                                    onPressed: () => setState(() {
+                                      _syncSuggestedAmount(p, force: true);
+                                      _resetRequestKey();
+                                    }),
+                                    child: Text(
+                                      'Full ₹${moneyInput(isTotalScope ? multiPreview.netPayable : preview!.remainingPayableBeforeEntry)}',
+                                    ),
+                                  )
+                                : null,
+                          ),
+                          keyboardType: TextInputType.number,
+                          onChanged: (_) => setState(() {
+                            _amountManuallyEdited = true;
+                            _resetRequestKey();
+                          }),
+                        ),
+                        const SizedBox(height: 12),
+                        if (!_advanceOnly)
+                          TextFormField(
+                            controller: _discountCtrl,
+                            textInputAction: TextInputAction.done,
+                            decoration: InputDecoration(
+                              labelText: 'Discount (₹, optional)',
+                              prefixIcon: const Icon(Icons.discount_outlined),
+                              helperText: selectedLease != null
+                                  ? 'Waived from rent (max ₹${moneyInput(maxDiscountAllowed)})'
+                                  : 'Waived from this month\'s rent',
+                              errorText: discountInvalid
+                                  ? 'Must be ₹0 – ₹${moneyInput(maxDiscountAllowed)}'
+                                  : null,
+                            ),
+                            keyboardType: TextInputType.number,
+                            onChanged: (_) => setState(() {
+                              _syncSuggestedAmount(p);
+                              _resetRequestKey();
+                            }),
+                          ),
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<String>(
+                          initialValue: _method,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Payment Method',
+                            prefixIcon: Icon(Icons.payment),
+                          ),
+                          items:
+                              [
+                                    'Cash',
+                                    'Bank Transfer',
+                                    'Cheque',
+                                    'UPI',
+                                    'Other',
+                                  ]
+                                  .map(
+                                    (m) => DropdownMenuItem(
+                                      value: m,
+                                      child: Text(
+                                        m,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                          onChanged: (v) => setState(() {
+                            _method = v!;
+                            _resetRequestKey();
+                          }),
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          readOnly: true,
+                          controller: _dateCtrl,
+                          onTap: _pickDate,
+                          decoration: InputDecoration(
+                            labelText: 'Payment Date',
+                            prefixIcon: const Icon(Icons.date_range),
+                            suffixIcon: IconButton(
+                              icon: const Icon(Icons.calendar_month),
+                              onPressed: _pickDate,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 );
@@ -1214,57 +1470,59 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                                 children: [
                                   _row(
                                     'Monthly Rent',
-                                    '₹${multiPreview.monthlyRent.toStringAsFixed(0)}',
+                                    '₹${multiPreview.unpaidPeriods.map((a) => moneyInput(a.originalRent)).toSet().join(' / ₹')}',
                                     isMoney: true,
                                   ),
                                   _row(
                                     'Total Outstanding (${multiPreview.unpaidPeriodCount} mo)',
-                                    '₹${multiPreview.totalOutstanding.toStringAsFixed(0)}',
+                                    '₹${moneyInput(multiPreview.totalOutstanding)}',
                                     isMoney: true,
                                   ),
                                   if (multiPreview.existingDiscounts > 0)
                                     _row(
                                       'Existing Discounts',
-                                      '-₹${multiPreview.existingDiscounts.toStringAsFixed(0)}',
+                                      '-₹${moneyInput(multiPreview.existingDiscounts)}',
                                       isMoney: true,
                                       valueColor: AppTheme.info,
                                     ),
-                                  if (multiPreview.existingAdvanceCredit > 0)
+                                  if (multiPreview.unpaidPeriods.any(
+                                    (a) => a.advanceCreditApplied > 0,
+                                  ))
                                     _row(
                                       'Existing Advance Credit',
-                                      '-₹${multiPreview.existingAdvanceCredit.toStringAsFixed(0)}',
+                                      '-₹${moneyInput(multiPreview.unpaidPeriods.fold<double>(0, (s, a) => s + a.advanceCreditApplied))}',
                                       isMoney: true,
                                       valueColor: AppTheme.info,
                                     ),
                                   if (multiPreview.newDiscount > 0)
                                     _row(
                                       'Discount',
-                                      '-₹${multiPreview.newDiscount.toStringAsFixed(0)}',
+                                      '-₹${moneyInput(multiPreview.newDiscount)}',
                                       isMoney: true,
                                       valueColor: AppTheme.info,
                                     ),
                                   _row(
                                     'Net Payable',
-                                    '₹${multiPreview.netPayable.toStringAsFixed(0)}',
+                                    '₹${moneyInput(multiPreview.netPayable)}',
                                     isMoney: true,
                                   ),
                                   _row(
                                     'Amount Being Collected',
-                                    '₹${multiPreview.amountPaid.toStringAsFixed(0)}',
+                                    '₹${moneyInput(multiPreview.amountPaid)}',
                                     isMoney: true,
                                     valueColor: AppTheme.success,
                                   ),
                                   if (multiPreview.remainingOutstanding > 0)
                                     _row(
                                       'Remaining Outstanding',
-                                      '₹${multiPreview.remainingOutstanding.toStringAsFixed(0)}',
+                                      '₹${moneyInput(multiPreview.remainingOutstanding)}',
                                       isMoney: true,
                                       valueColor: AppTheme.warning,
                                     ),
                                   if (multiPreview.genuineAdvance > 0)
                                     _row(
                                       'Advance Payment',
-                                      '₹${multiPreview.genuineAdvance.toStringAsFixed(0)}',
+                                      '₹${moneyInput(multiPreview.genuineAdvance)}',
                                       isMoney: true,
                                       valueColor: AppTheme.info,
                                     ),
@@ -1300,66 +1558,67 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                                       children: [
                                         _row(
                                           'Monthly Rent',
-                                          '₹${preview.originalRent.toStringAsFixed(0)}',
+                                          '₹${moneyInput(preview.originalRent)}',
                                           isMoney: true,
                                         ),
                                         if (preview.alreadyPaid > 0)
                                           _row(
-                                            'Previously Paid',
-                                            '-₹${preview.alreadyPaid.toStringAsFixed(0)}',
+                                            'Previously settled by cash',
+                                            '-₹${moneyInput(preview.alreadyPaid)}',
                                             isMoney: true,
                                             valueColor: AppTheme.info,
                                           ),
                                         if (preview.previousDiscount > 0)
                                           _row(
                                             'Previous Discount',
-                                            '-₹${preview.previousDiscount.toStringAsFixed(0)}',
+                                            '-₹${moneyInput(preview.previousDiscount)}',
                                             isMoney: true,
                                             valueColor: AppTheme.info,
                                           ),
-                                        if (preview.advanceCreditAvailable > 0)
+                                        if (preview.appliedCredit > 0)
                                           _row(
                                             'Advance Credit Applied',
-                                            '-₹${preview.advanceCreditAvailable.toStringAsFixed(0)}',
+                                            '-₹${moneyInput(preview.appliedCredit)}',
                                             isMoney: true,
                                             valueColor: AppTheme.info,
                                           ),
                                         if (preview.discountApplied > 0)
                                           _row(
                                             'Discount',
-                                            '-₹${preview.discountApplied.toStringAsFixed(0)}',
+                                            '-₹${moneyInput(preview.discountApplied)}',
                                             isMoney: true,
                                             valueColor: AppTheme.info,
                                           ),
                                         _row(
                                           'Net Payable',
-                                          '₹${preview.remainingPayableBeforeEntry.toStringAsFixed(0)}',
+                                          '₹${moneyInput(preview.remainingPayableBeforeEntry)}',
                                           isMoney: true,
                                         ),
                                         _row(
                                           'Amount Being Collected',
-                                          '₹${preview.amountPaid.toStringAsFixed(0)}',
+                                          '₹${moneyInput(preview.amountPaid)}',
                                           isMoney: true,
                                           valueColor: AppTheme.success,
                                         ),
                                         if (preview.remainingBalance > 0)
                                           _row(
                                             'Remaining Balance',
-                                            '₹${preview.remainingBalance.toStringAsFixed(0)}',
+                                            '₹${moneyInput(preview.remainingBalance)}',
                                             isMoney: true,
                                             valueColor: AppTheme.warning,
                                           ),
                                         if (preview.advancePayment > 0)
                                           _row(
                                             'Advance Payment',
-                                            '₹${preview.advancePayment.toStringAsFixed(0)}',
+                                            '₹${moneyInput(preview.advancePayment)}',
                                             isMoney: true,
                                             valueColor: AppTheme.info,
                                           ),
                                       ],
                                     ),
                                   ),
-                                  if (preview.advancePayment > 0 &&
+                                  if (!_advanceOnly &&
+                                      preview.advancePayment > 0 &&
                                       multiPreview != null &&
                                       multiPreview.totalOutstanding >
                                           preview
@@ -1378,7 +1637,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                                           size: 18,
                                         ),
                                         label: Text(
-                                          'Allocate across Total Pending (₹${multiPreview.totalOutstanding.toStringAsFixed(0)})',
+                                          'Allocate across Total Pending (₹${moneyInput(multiPreview.totalOutstanding)})',
                                         ),
                                       ),
                                     ),
@@ -1392,18 +1651,23 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                 final submitBtn = LoadingButton(
                   label: hasSaved
                       ? (_receiptFailed ? 'View Receipt' : 'Payment Recorded')
+                      : _advanceOnly
+                      ? 'Save Advance'
                       : 'Record Payment',
                   loadingLabel: 'Recording payment...',
                   icon: hasSaved
                       ? (_receiptFailed
-                          ? Icons.receipt_long_outlined
-                          : Icons.check_circle)
+                            ? Icons.receipt_long_outlined
+                            : Icons.check_circle)
                       : Icons.check_circle_outline,
                   backgroundColor: AppTheme.primary,
                   busy: _submitting,
                   manageLoading: false,
                   enabled:
-                      !_submitting && !_showingReceipt && (!hasSaved || _receiptFailed),
+                      (!blocked || hasSaved) &&
+                      !_submitting &&
+                      !_showingReceipt &&
+                      (!hasSaved || _receiptFailed),
                   onPressed: hasSaved ? _presentReceipt : _save,
                 );
 
@@ -1411,7 +1675,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (emptyBanner != null) emptyBanner,
+                      ?emptyBanner,
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -1419,10 +1683,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                             flex: 6,
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                if (propertyCard != null) propertyCard,
-                                detailsCard,
-                              ],
+                              children: [?propertyCard, detailsCard],
                             ),
                           ),
                           const SizedBox(width: 16),
@@ -1431,8 +1692,8 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                if (summaryCard != null) summaryCard,
-                                if (breakdownCard != null) breakdownCard,
+                                ?summaryCard,
+                                ?breakdownCard,
                                 submitBtn,
                               ],
                             ),
@@ -1446,11 +1707,11 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (emptyBanner != null) emptyBanner,
-                    if (propertyCard != null) propertyCard,
-                    if (summaryCard != null) summaryCard,
+                    ?emptyBanner,
+                    ?propertyCard,
+                    ?summaryCard,
                     detailsCard,
-                    if (breakdownCard != null) breakdownCard,
+                    ?breakdownCard,
                     submitBtn,
                   ],
                 );
@@ -1463,7 +1724,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
   }
 
   List<int> get _yearOptions {
-    final now = DateTime.now().year;
+    final now = indiaNow().year;
     return <int>{for (int y = now - 3; y <= now + 5; y++) y, _payYear}.toList()
       ..sort();
   }

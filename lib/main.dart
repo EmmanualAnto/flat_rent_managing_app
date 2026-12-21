@@ -8,6 +8,7 @@ import 'screens/login_screen.dart';
 import 'screens/main_shell.dart';
 import 'supabase_config.dart';
 import 'theme.dart';
+import 'utils/web_splash_bridge.dart';
 import 'widgets/exit_confirmation_scope.dart';
 import 'widgets/motion_splash_screen.dart';
 import 'widgets/screen_skeletons.dart';
@@ -113,14 +114,33 @@ class MyApp extends StatelessWidget {
 class RootGate extends StatefulWidget {
   final bool enableSplash;
 
-  const RootGate({super.key, this.enableSplash = true});
+  /// Optional test override simulating whether the web bootstrap splash already
+  /// handled the cold-launch video.
+  @visibleForTesting
+  final bool? webSplashHandledOverride;
+
+  /// Optional test callback invoked when RootGate notifies the web splash that
+  /// the initial screen is ready.
+  @visibleForTesting
+  final VoidCallback? onWebAppReady;
+
+  const RootGate({
+    super.key,
+    this.enableSplash = true,
+    this.webSplashHandledOverride,
+    this.onWebAppReady,
+  });
 
   @override
   State<RootGate> createState() => _RootGateState();
 }
 
 class _RootGateState extends State<RootGate> {
-  late bool _splashDone = !widget.enableSplash;
+  bool get _handledByWebSplash =>
+      widget.webSplashHandledOverride ?? webSplashHandled;
+
+  late bool _splashDone = !widget.enableSplash || _handledByWebSplash;
+  bool _notifiedWebReady = false;
   String? _preboundSessionKey;
 
   @override
@@ -142,16 +162,33 @@ class _RootGateState extends State<RootGate> {
       _preboundSessionKey = null;
     }
 
+    // Signal the web bootstrap splash once session restoration finishes so it
+    // crossfades directly from the video's final frame into Home or Login.
+    if (_handledByWebSplash && !auth.restoring && !_notifiedWebReady) {
+      _notifiedWebReady = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        (widget.onWebAppReady ?? notifyWebAppReady)();
+      });
+    }
+
     final Widget child;
     if (!_splashDone) {
       child = MotionSplashScreen(
         key: const ValueKey('motion_splash'),
+        holdUntilReady: auth.restoring,
         onFinished: () {
           if (mounted) setState(() => _splashDone = true);
         },
       );
     } else if (auth.restoring) {
-      child = const StartupLoadingScreen(key: ValueKey('startup_loading'));
+      child = _handledByWebSplash
+          ? const ColoredBox(
+              key: ValueKey('web_splash_hold'),
+              color: MotionSplashScreen.backgroundColor,
+              child: SizedBox.expand(),
+            )
+          : const StartupLoadingScreen(key: ValueKey('startup_loading'));
     } else if (auth.isLoggedIn) {
       child = const MainShell(key: ValueKey('main_shell'));
     } else {

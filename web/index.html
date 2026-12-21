@@ -1,73 +1,772 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="description" content="Manage properties, tenants, leases, and rent collection in one place.">
-  <meta name="theme-color" content="#4F46C1">
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
-  <!-- iOS / PWA meta tags & icons -->
+  <meta name="description"
+        content="Manage properties, tenants, leases, and rent collection in one place.">
+
+  <meta name="theme-color" content="#5040C8">
+
+  <!-- iOS / PWA configuration -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="Flat Rent Manager">
-  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=2">
+  <meta name="apple-mobile-web-app-capable" content="yes">
 
-  <!-- Favicon -->
-  <link rel="icon" type="image/png" sizes="32x32" href="favicon.png?v=2">
+  <meta name="apple-mobile-web-app-status-bar-style"
+        content="black-translucent">
+
+  <meta name="apple-mobile-web-app-title"
+        content="Flat Rent Manager">
+
+  <link rel="apple-touch-icon"
+        sizes="180x180"
+        href="apple-touch-icon.png?v=2">
+
+  <link rel="icon"
+        type="image/png"
+        sizes="32x32"
+        href="favicon.png?v=2">
+
+  <link rel="manifest" href="manifest.json?v=3">
+
+  <!-- Load the lightweight poster immediately.
+       The video is loaded conditionally by JavaScript. -->
+  <link rel="preload"
+        as="image"
+        href="splash_poster.png?v=3">
 
   <title>Flat Rent Manager</title>
-  <link rel="manifest" href="manifest.json?v=2">
+
   <style>
-    html, body {
+    :root {
+      --splash-background: #5040C8;
+    }
+
+    html,
+    body {
       margin: 0;
       padding: 0;
+      width: 100%;
       height: 100%;
-      background-color: #5040CE;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      background: var(--splash-background);
+
+      font-family:
+        -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        Roboto,
+        sans-serif;
     }
+
+    /* Unified splash overlay */
+
     #frm-web-splash {
       position: fixed;
       inset: 0;
+
       display: flex;
-      flex-direction: column;
       align-items: center;
       justify-content: center;
-      background-color: #5040CE;
+
+      overflow: hidden;
+      background: var(--splash-background);
+
       z-index: 9999;
+      opacity: 1;
+
+      transition: opacity 220ms ease-out;
+      pointer-events: auto;
+    }
+
+    #frm-web-splash.frm-splash-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Maintain the original portrait video aspect ratio.
+       Use one calculated dimension to avoid mismatched sizing. */
+
+    #frm-splash-stage {
+      position: relative;
+      flex: none;
+
+      width: min(
+        100vw,
+        calc(100vh * 9 / 16)
+      );
+
+      width: min(
+        100dvw,
+        calc(100dvh * 9 / 16)
+      );
+
+      aspect-ratio: 9 / 16;
+
+      overflow: hidden;
+      background: var(--splash-background);
+    }
+
+    /* Identical sizing for video and static image */
+
+    #frm-splash-video,
+    #frm-splash-fallback {
+      position: absolute;
+      inset: 0;
+
+      display: block;
+      width: 100%;
+      height: 100%;
+
+      object-fit: contain;
+      object-position: center;
+
+      background: var(--splash-background);
+
+      margin: 0;
+      padding: 0;
+      border: 0;
+      outline: 0;
+
+      pointer-events: none;
+      user-select: none;
+    }
+
+    #frm-splash-fallback {
+      z-index: 1;
+    }
+
+    /* Keep the poster visible until video playback begins */
+
+    #frm-splash-video {
+      z-index: 2;
+      opacity: 0;
+    }
+
+    #frm-splash-video.frm-video-visible {
+      opacity: 1;
+    }
+
+    /* Subtle progress indicator */
+
+    #frm-splash-loader {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+
+      bottom: max(
+        36px,
+        calc(env(safe-area-inset-bottom, 0px) + 16px)
+      );
+
+      transform: translateX(-50%);
+
+      width: 120px;
+      height: 3px;
+
+      overflow: hidden;
+      border-radius: 999px;
+
+      background: rgba(255, 255, 255, 0.22);
+
+      opacity: 0;
       transition: opacity 200ms ease-out;
     }
-    #frm-web-splash img {
-      width: 84px;
-      height: 84px;
-      border-radius: 20px;
-      box-shadow: 0 8px 24px rgba(17, 13, 66, 0.28);
+
+    #frm-splash-loader.frm-loader-visible {
+      opacity: 1;
     }
-    #frm-web-splash p {
-      margin-top: 14px;
+
+    #frm-splash-loader::after {
+      content: "";
+
+      position: absolute;
+      top: 0;
+      left: 0;
+
+      width: 45%;
+      height: 100%;
+
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.88);
+
+      animation: frm-splash-slide 1.1s ease-in-out infinite;
+      animation-play-state: paused;
+    }
+
+    #frm-splash-loader.frm-loader-visible::after {
+      animation-play-state: running;
+    }
+
+    @keyframes frm-splash-slide {
+      0% {
+        transform: translateX(-110%);
+      }
+
+      100% {
+        transform: translateX(240%);
+      }
+    }
+
+    /* Startup recovery panel */
+
+    #frm-startup-error {
+      position: absolute;
+
+      left: 16px;
+      right: 16px;
+
+      bottom: max(
+        24px,
+        calc(env(safe-area-inset-bottom, 0px) + 12px)
+      );
+
+      z-index: 5;
+
+      box-sizing: border-box;
+      width: auto;
+      max-width: 340px;
+
+      margin: 0 auto;
+      padding: 20px;
+
+      text-align: center;
+      color: #ffffff;
+
+      background: #4032A5;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 18px;
+    }
+
+    #frm-startup-error[hidden],
+    #frm-view-app[hidden] {
+      display: none;
+    }
+
+    #frm-startup-error h2 {
+      margin: 0 0 8px;
       font-size: 16px;
-      font-weight: 700;
-      color: #FFFFFF;
-      letter-spacing: -0.2px;
+      font-weight: 600;
+    }
+
+    #frm-startup-error p {
+      margin: 0 0 16px;
+
+      font-size: 13px;
+      line-height: 1.5;
+      color: rgba(255, 255, 255, 0.82);
+    }
+
+    #frm-startup-error button {
+      width: 100%;
+      min-height: 44px;
+
+      padding: 10px 16px;
+
+      border: 0;
+      border-radius: 10px;
+
+      background: #ffffff;
+      color: #4032A5;
+
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+
+      cursor: pointer;
+    }
+
+    #frm-startup-error #frm-view-app {
+      margin-top: 8px;
+
+      color: #ffffff;
+      background: transparent;
+
+      border: 1px solid rgba(255, 255, 255, 0.32);
+    }
+
+    /* Accessibility: avoid unnecessary motion */
+
+    @media (prefers-reduced-motion: reduce) {
+      #frm-web-splash,
+      #frm-splash-loader {
+        transition: none;
+      }
+
+      #frm-splash-video {
+        display: none;
+      }
+
+      #frm-splash-loader::after {
+        animation: none;
+        width: 45%;
+      }
     }
   </style>
 </head>
+
 <body>
+
+  <!-- Single unified startup screen -->
+
   <div id="frm-web-splash" aria-label="Loading Flat Rent Manager">
-    <img src="icons/Icon-192.png?v=2" alt="Flat Rent Manager">
-    <p>Flat Rent Manager</p>
+
+    <div id="frm-splash-stage">
+
+      <img
+        id="frm-splash-fallback"
+        src="splash_poster.png?v=3"
+        alt="Flat Rent Manager"
+        fetchpriority="high"
+        decoding="async"
+      >
+
+      <!-- Source assigned only when video playback is needed -->
+
+      <video
+        id="frm-splash-video"
+        poster="splash_poster.png?v=3"
+        muted
+        playsinline
+        webkit-playsinline
+        preload="none"
+        disablepictureinpicture
+        disableremoteplayback
+        aria-hidden="true">
+      </video>
+
+    </div>
+
+    <div
+  id="frm-splash-loader"
+  class="frm-loader-visible"
+  role="progressbar"
+  aria-label="Initializing application"
+  aria-hidden="false">
+</div>
+    <!-- Only visible if startup takes unusually long or fails -->
+
+    <div
+      id="frm-startup-error"
+      role="alert"
+      hidden>
+
+      <h2 id="frm-startup-error-title">
+        Taking longer than expected
+      </h2>
+
+      <p id="frm-startup-error-message">
+        Please check your internet connection or try again.
+      </p>
+
+      <button id="frm-retry-startup" type="button">
+        Reload App
+      </button>
+
+      <button id="frm-view-app" type="button" hidden>
+        View App
+      </button>
+
+    </div>
+
   </div>
+
   <script>
-    window.addEventListener('flutter-first-frame', function () {
-      var el = document.getElementById('frm-web-splash');
-      if (el) {
-        el.style.opacity = '0';
-        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 220);
+    (function () {
+      "use strict";
+
+      /*
+       * Preserve the existing Flutter web splash bridge.
+       * Flutter uses this flag to skip its duplicate motion splash.
+       */
+      window.__frmWebSplashActive = true;
+
+      var splash =
+        document.getElementById("frm-web-splash");
+
+      var video =
+        document.getElementById("frm-splash-video");
+
+      var fallback =
+        document.getElementById("frm-splash-fallback");
+
+      var loader =
+        document.getElementById("frm-splash-loader");
+
+      var errorPanel =
+        document.getElementById("frm-startup-error");
+
+      var errorTitle =
+        document.getElementById("frm-startup-error-title");
+
+      var errorMessage =
+        document.getElementById("frm-startup-error-message");
+
+      var retryButton =
+        document.getElementById("frm-retry-startup");
+
+      var viewAppButton =
+        document.getElementById("frm-view-app");
+
+      var reducedMotion = Boolean(
+        window.matchMedia &&
+        window.matchMedia(
+          "(prefers-reduced-motion: reduce)"
+        ).matches
+      );
+
+      var animDone = false;
+      var appReady = false;
+      var presentationReady = false;
+      var dismissed = false;
+      var startedPlaying = false;
+      var firstFrameSeen = false;
+
+      var videoStartTimer = null;
+      var videoPlaybackTimer = null;
+      var startupTimer = null;
+
+      var POSTER_SRC = "splash_poster.png?v=3";
+      var FALLBACK_SRC = "splash_fallback.png?v=3";
+      var VIDEO_SRC = "splash_animation.mp4?v=3";
+
+      function clearVideoTimers() {
+        clearTimeout(videoStartTimer);
+        clearTimeout(videoPlaybackTimer);
+
+        videoStartTimer = null;
+        videoPlaybackTimer = null;
       }
-    });
+
+      function showLoader() {
+        if (dismissed || appReady || !errorPanel.hidden) {
+          return;
+        }
+
+        loader.classList.add("frm-loader-visible");
+        loader.setAttribute("aria-hidden", "false");
+      }
+
+      function hideLoader() {
+        loader.classList.remove("frm-loader-visible");
+        loader.setAttribute("aria-hidden", "true");
+      }
+
+      function cleanup() {
+        clearVideoTimers();
+        clearTimeout(startupTimer);
+
+        window.removeEventListener(
+          "flutter-first-frame",
+          onFlutterFirstFrame
+        );
+
+        video.removeEventListener("playing", onVideoPlaying);
+        video.removeEventListener("ended", onVideoEnded);
+        video.removeEventListener("error", onVideoError);
+
+        try {
+          video.pause();
+          video.removeAttribute("src");
+          video.load();
+        } catch (_) {}
+
+        if (splash && splash.parentNode) {
+          splash.parentNode.removeChild(splash);
+        }
+      }
+
+      function tryDismiss() {
+        if (
+          dismissed ||
+          !animDone ||
+          !appReady ||
+          !presentationReady
+        ) {
+          return;
+        }
+
+        dismissed = true;
+
+        clearVideoTimers();
+        clearTimeout(startupTimer);
+
+        hideLoader();
+
+        splash.classList.add("frm-splash-hidden");
+        splash.setAttribute("aria-hidden", "true");
+
+        if (reducedMotion) {
+          cleanup();
+        } else {
+          setTimeout(cleanup, 250);
+        }
+      }
+
+      function markAnimDone() {
+        if (dismissed || animDone) {
+          return;
+        }
+
+        animDone = true;
+
+        clearVideoTimers();
+
+        if (!appReady) {
+          showLoader();
+        }
+
+        tryDismiss();
+      }
+
+      function activateFallback() {
+        if (dismissed || animDone) {
+          return;
+        }
+
+        clearVideoTimers();
+
+        video.classList.remove("frm-video-visible");
+
+        try {
+          video.pause();
+          video.removeAttribute("src");
+          video.load();
+        } catch (_) {}
+
+        /*
+         * Use the branded fallback if available.
+         * If it is missing, retain the original poster.
+         */
+        fallback.onerror = function () {
+          fallback.onerror = null;
+          fallback.src = POSTER_SRC;
+        };
+
+        fallback.src = FALLBACK_SRC;
+
+        /*
+         * No artificial delay when video playback fails
+         * or reduced motion is enabled.
+         */
+        markAnimDone();
+      }
+
+      function onVideoPlaying() {
+        if (dismissed || animDone || startedPlaying) {
+          return;
+        }
+
+        startedPlaying = true;
+
+        clearTimeout(videoStartTimer);
+
+        video.classList.add("frm-video-visible");
+
+        /*
+         * Maximum playback allowance for the 2.2-second video.
+         * Prevent a stalled video from blocking startup.
+         */
+        videoPlaybackTimer = setTimeout(function () {
+          if (dismissed || animDone) {
+            return;
+          }
+
+          try {
+            video.pause();
+          } catch (_) {}
+
+          markAnimDone();
+        }, 2800);
+      }
+
+      function onVideoEnded() {
+        /*
+         * Retain the final video frame if Flutter is still loading.
+         */
+        markAnimDone();
+      }
+
+      function onVideoError() {
+        activateFallback();
+      }
+
+      function onFlutterFirstFrame() {
+        firstFrameSeen = true;
+
+        if (!errorPanel.hidden) {
+          viewAppButton.hidden = false;
+        }
+
+        /*
+         * A first Flutter frame does not necessarily mean
+         * authentication or the application is ready.
+         */
+      }
+
+      window.addEventListener(
+        "flutter-first-frame",
+        onFlutterFirstFrame
+      );
+
+      /*
+       * Existing callback invoked by the Flutter web splash bridge.
+       */
+      window.__frmNotifyAppReady = function () {
+        if (dismissed || appReady) {
+          return;
+        }
+
+        appReady = true;
+
+        errorPanel.hidden = true;
+
+        /*
+         * If Flutter is ready before video playback begins,
+         * don't delay access while waiting for the animation.
+         */
+        if (!startedPlaying && !animDone) {
+          try {
+            video.pause();
+          } catch (_) {}
+
+          markAnimDone();
+        }
+
+        /*
+         * Allow the browser rendering pipeline to present
+         * the ready application before removing the overlay.
+         */
+        requestAnimationFrame(function () {
+          requestAnimationFrame(function () {
+            presentationReady = true;
+            tryDismiss();
+          });
+        });
+      };
+
+      function showStartupError(bootstrapFailed) {
+        if (dismissed || appReady) {
+          return;
+        }
+
+        if (!animDone) {
+          activateFallback();
+        }
+
+        hideLoader();
+
+        errorTitle.textContent = bootstrapFailed
+          ? "Unable to start the app"
+          : "Taking longer than expected";
+
+        errorMessage.textContent = bootstrapFailed
+          ? "Please check your internet connection and reload."
+          : "The app is still initializing. You can wait or reload.";
+
+        viewAppButton.hidden = !firstFrameSeen;
+        errorPanel.hidden = false;
+      }
+
+      /*
+       * Triggered if flutter_bootstrap.js fails to load.
+       */
+      window.__frmBootstrapFailed = function () {
+        showStartupError(true);
+      };
+
+      retryButton.addEventListener("click", function () {
+        window.location.reload();
+      });
+
+      /*
+       * If Flutter rendered a configuration error or another screen
+       * without sending a ready notification, allow the user to view it.
+       */
+      viewAppButton.addEventListener("click", function () {
+        if (!firstFrameSeen || dismissed) {
+          return;
+        }
+
+        appReady = true;
+        presentationReady = true;
+
+        if (!animDone) {
+          markAnimDone();
+        }
+
+        tryDismiss();
+      });
+
+      /*
+       * Prevent indefinite loading if the app fails to initialize.
+       * This does not interrupt a slow startup or force a reload.
+       * The splash still dismisses normally if the app becomes ready.
+       */
+      startupTimer = setTimeout(function () {
+        showStartupError(false);
+      }, 30000);
+
+      /*
+       * Reduced-motion users do not download or play the MP4.
+       */
+      if (reducedMotion) {
+        activateFallback();
+        return;
+      }
+
+      video.addEventListener("playing", onVideoPlaying);
+      video.addEventListener("ended", onVideoEnded);
+      video.addEventListener("error", onVideoError);
+
+      video.muted = true;
+      video.defaultMuted = true;
+      video.playsInline = true;
+      video.preload = "auto";
+
+      /*
+       * Assign the video source only after event handlers are registered.
+       */
+      video.src = VIDEO_SRC;
+
+      /*
+       * If playback cannot start promptly, use the branded fallback.
+       */
+      videoStartTimer = setTimeout(function () {
+        if (!startedPlaying && !animDone) {
+          activateFallback();
+        }
+      }, 1600);
+
+      try {
+        var playAttempt = video.play();
+
+        if (
+          playAttempt &&
+          typeof playAttempt.catch === "function"
+        ) {
+          playAttempt.catch(function () {
+            activateFallback();
+          });
+        }
+      } catch (_) {
+        activateFallback();
+      }
+    })();
   </script>
-  <script src="flutter_bootstrap.js" async></script>
+
+  <!-- Initialize Flutter concurrently with the splash animation -->
+
+  <script
+    src="flutter_bootstrap.js"
+    async
+    onerror="window.__frmBootstrapFailed && window.__frmBootstrapFailed()">
+  </script>
+
 </body>
 </html>

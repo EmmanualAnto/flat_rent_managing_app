@@ -291,7 +291,7 @@ void main() {
 
     final auth = AuthProvider();
     await auth.restore();
-    final app = AppProvider();
+    final app = _CountingPaymentAppProvider();
     await app.bindSession('${auth.user!['id']}');
     await app.flushPersistence();
     addTearDown(() async {
@@ -356,9 +356,10 @@ void main() {
     await tester.pump();
     expect(find.text('Recording payment...'), findsOneWidget);
 
-    await tester.tap(recordBtn, warnIfMissed: false);
+    await tester.tap(find.byType(LoadingButton), warnIfMissed: false);
     await tester.pump();
-
+    app.addPaymentGate.complete();
+    await tester.pump();
     await tester.runAsync(() => app.flushPersistence());
     await tester.pumpAndSettle();
 
@@ -392,6 +393,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.scrollUntilVisible(find.text('₹12000'),150,scrollable:find.byWidgetPredicate((w)=>w is Scrollable && w.axisDirection==AxisDirection.down).last);
+    await tester.pumpAndSettle();
     expect(find.text('₹12000'), findsOneWidget);
     expect(find.text('Discount ₹1500'), findsOneWidget);
     expect(find.text('Entry Bal ₹5000'), findsOneWidget);
@@ -444,7 +447,7 @@ void main() {
     // Tap twice rapidly on full payment (flat 2 rent = 16500).
     await tester.tap(recordBtn);
     await tester.pump();
-    await tester.tap(recordBtn, warnIfMissed: false);
+    await tester.tap(find.byType(LoadingButton), warnIfMissed: false);
     await tester.pump();
 
     app.addPaymentGate.complete();
@@ -633,6 +636,8 @@ void main() {
     app.shouldFailNext = false;
     app.addPaymentGate = Completer<void>();
 
+    await tester.pump(const Duration(seconds:5));
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(LoadingButton, 'Record Payment'));
     await tester.pump();
     expect(find.text('Recording payment...'), findsOneWidget);

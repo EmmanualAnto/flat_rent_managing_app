@@ -43,6 +43,9 @@ class ReceiptData {
   final double balance;
   final String status;
   final String? recipientPhone;
+  final double appliedCredit;
+  final double? advanceCreated;
+  double get advance => advanceCreated ?? (balance<0 ? -balance : 0);
   final List<ReceiptAllocationItem> allocations;
 
   const ReceiptData({
@@ -61,6 +64,7 @@ class ReceiptData {
     required this.balance,
     required this.status,
     this.recipientPhone,
+    this.appliedCredit=0, this.advanceCreated,
     this.allocations = const [],
   });
 
@@ -93,6 +97,7 @@ class ReceiptData {
         return 'Paid';
       case 'settled':
         return 'Settled';
+      case 'advance': return 'Advance';
       case 'advance_paid':
         return 'Advance Paid';
       case 'partial':
@@ -122,13 +127,8 @@ class ReceiptData {
             ? provider.getTenant(resolvedLease.tenantId)
             : null);
 
-    final originalRent = payment.monthlyRent ??
-        (resolvedLease != null
-            ? provider.rentFor(resolvedLease)
-            : (payment.amount + payment.discount));
-    final netPayable = payment.amount > 0
-        ? payment.amount
-        : (originalRent - payment.discount).clamp(0.0, originalRent).toDouble();
+    final originalRent=payment.monthlyRent??(payment.amount+payment.discount);
+    final netPayable=payment.amount;
 
     final resolvedFlatNo = flatNumber ??
         payment.flatNumber ??
@@ -168,7 +168,8 @@ class ReceiptData {
       netPayable: netPayable,
       amountPaid: payment.amountPaid,
       balance: payment.balance,
-      status: statusLabelFromCode(payment.status, settled: payment.settled),
+      advanceCreated: payment.advance,
+      status: payment.advanceOnly ? "Advance" : statusLabelFromCode(payment.status, settled: payment.settled),
       recipientPhone: resolvedPhone.isNotEmpty ? resolvedPhone : null,
     );
   }
@@ -208,7 +209,7 @@ class ReceiptData {
                   originalRent: p.monthlyRent ?? (p.amount + p.discount),
                   discount: p.discount,
                   netPayable: p.amount,
-                  amountPaid: p.amountPaid,
+                  amountPaid: p.rentCash,
                   balance: p.balance,
                 ),
               )
@@ -278,7 +279,9 @@ class ReceiptData {
       originalRent: monthlyRent,
       discount: discount,
       netPayable: netPayable,
-      amountPaid: allocated,
+      amountPaid:(row['cashReceived'] as num?)?.toDouble()??matching.fold<double>(0,(s,p)=>s+p.amountPaid),
+      appliedCredit:(row['creditApplied'] as num?)?.toDouble()??0,
+      advanceCreated:(row['advanceCreated'] as num?)?.toDouble()??matching.fold<double>(0,(s,p)=>s+p.advance),
       balance: remaining,
       status: statusLabelFromCode(
         rawStatus,
@@ -303,7 +306,7 @@ class RentReceiptWidget extends StatelessWidget {
     this.width,
   });
 
-  static String _money(double value) => '₹${value.toStringAsFixed(0)}';
+  static String _money(double value) => '₹${moneyInput(value)}';
 
   Color _statusColor(String status) {
     switch (status.toLowerCase()) {
@@ -530,6 +533,10 @@ class RentReceiptWidget extends StatelessWidget {
                   boldLabel: true,
                   valueColor: AppTheme.primaryDark,
                 ),
+                if (data.appliedCredit>0.005)
+                  _detailRow('Prior credit applied',_money(data.appliedCredit),isMoney:true),
+                if(data.advance>0.005)
+                  _detailRow('Rent settled by cash',_money(data.amountPaid-data.advance),isMoney:true),
                 if (data.balance > 0.005)
                   _detailRow(
                     'Remaining Balance',
@@ -537,10 +544,10 @@ class RentReceiptWidget extends StatelessWidget {
                     isMoney: true,
                     valueColor: AppTheme.danger,
                   ),
-                if (data.balance < -0.005)
+                if (data.advance > 0.005)
                   _detailRow(
                     'Advance Payment',
-                    _money(-data.balance),
+                    _money(data.advance),
                     isMoney: true,
                     valueColor: AppTheme.info,
                   ),

@@ -59,8 +59,8 @@ class PropertiesScreen extends StatelessWidget {
                           final occupied =
                               flats.where((f) => f.status == 'occupied').length;
                           final vacant = flats.length - occupied;
-                          final totalPotential =
-                              flats.fold<double>(0, (s, f) => s + f.monthlyRent);
+                          final totalMonthly =
+                              flats.fold<double>(0, (s, f) => s + p.occupiedRent(f));
                           final progress = p.buildingCollectionProgress(b.id!);
                           final location = [b.address, b.area]
                               .where((e) => e.isNotEmpty)
@@ -187,9 +187,9 @@ class PropertiesScreen extends StatelessWidget {
                                               '$vacant vacant',
                                               AppTheme.vacant,
                                             ),
-                                            if (totalPotential > 0)
+                                            if (totalMonthly > 0)
                                               _miniChip(
-                                                '₹${totalPotential.toStringAsFixed(0)}/mo',
+                                                '₹${totalMonthly.toStringAsFixed(0)}/mo',
                                                 AppTheme.primaryDark,
                                                 bg: AppTheme.surfaceSubtle,
                                               ),

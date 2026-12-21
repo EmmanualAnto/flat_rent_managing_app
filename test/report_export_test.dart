@@ -36,6 +36,9 @@ ReportExportPayload _samplePayload() {
         'discount': 0.0,
         'netRent': 18500.0,
         'allocatedAmount': 18500.0,
+        'cashReceived': 15500.0,
+        'creditApplied': 3000.0,
+        'advanceCreated': 0.0,
         'outstanding': 0.0,
         'advanceAmount': 0.0,
         'paymentMethod': 'UPI',
@@ -129,6 +132,7 @@ void main() {
     // dd-MM-yyyy date formatting
     expect(parsedCsv[1][11].toString(), '02-12-2026');
     expect(parsedCsv[1][12].toString(), '31-12-2026');
+    expect(parsedCsv[1].skip(13).map((v) => double.parse(v.toString())), [15500, 3000, 0]);
 
     double csvOriginalSum = 0;
     double csvDiscountSum = 0;

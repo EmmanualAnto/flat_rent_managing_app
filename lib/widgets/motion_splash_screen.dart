@@ -7,18 +7,26 @@ import 'package:video_player/video_player.dart';
 import '../theme.dart';
 import 'brand_logo.dart';
 
-/// Full-screen motion logo splash screen played once per cold launch.
+/// Full-screen motion logo splash screen played once per cold launch on native
+/// platforms (web uses the unified HTML bootstrap splash to avoid duplicate
+/// splashes).
 ///
-/// Matches the `#5040CE` native launch background seamlessly, runs app
-/// initialization concurrently, respects reduced-motion accessibility, falls
-/// back to the static logo if video playback fails, and never blocks entry
-/// indefinitely.
+/// Matches the `#5040C8` video and native launch background seamlessly, runs
+/// app initialization concurrently, holds the final frame with a subtle loader
+/// if initialization takes longer than the video, respects reduced-motion
+/// accessibility, falls back to the static logo if video playback fails, and
+/// never blocks entry indefinitely.
 class MotionSplashScreen extends StatefulWidget {
-  static const Color backgroundColor = Color(0xFF5040CE);
+  static const Color backgroundColor = Color(0xFF5040C8);
   static const String videoAsset = 'assets/videos/splash_animation.mp4';
 
-  /// Called once the splash animation (or fallback) finishes.
+  /// Called once the splash animation (or fallback) finishes and
+  /// [holdUntilReady] is false.
   final VoidCallback onFinished;
+
+  /// When true, retains the video's final frame with a subtle loading bar
+  /// after playback completes instead of showing a second splash screen.
+  final bool holdUntilReady;
 
   /// Optional override for reduced-motion detection in tests.
   @visibleForTesting
@@ -31,6 +39,7 @@ class MotionSplashScreen extends StatefulWidget {
   const MotionSplashScreen({
     super.key,
     required this.onFinished,
+    this.holdUntilReady = false,
     this.reducedMotionOverride,
     this.controllerFactory,
   });
@@ -47,6 +56,7 @@ class _MotionSplashScreenState extends State<MotionSplashScreen> {
   VideoPlayerController? _controller;
   bool _videoReady = false;
   bool _useFallback = false;
+  bool _animCompleted = false;
   bool _finished = false;
   bool _started = false;
   Timer? _hardTimeoutTimer;
@@ -56,7 +66,15 @@ class _MotionSplashScreenState extends State<MotionSplashScreen> {
   void initState() {
     super.initState();
     _applySplashSystemUi();
-    _hardTimeoutTimer = Timer(_hardMaxDuration, _complete);
+    _hardTimeoutTimer = Timer(_hardMaxDuration, _markAnimCompleted);
+  }
+
+  @override
+  void didUpdateWidget(covariant MotionSplashScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_animCompleted && !widget.holdUntilReady && !_finished) {
+      _complete();
+    }
   }
 
   @override
@@ -139,7 +157,7 @@ class _MotionSplashScreenState extends State<MotionSplashScreen> {
     final duration = value.duration;
     if (duration > Duration.zero &&
         value.position >= duration - const Duration(milliseconds: 40)) {
-      _complete();
+      _markAnimCompleted();
     }
   }
 
@@ -150,7 +168,23 @@ class _MotionSplashScreenState extends State<MotionSplashScreen> {
       _videoReady = false;
     });
     _fallbackTimer?.cancel();
-    _fallbackTimer = Timer(_fallbackDuration, _complete);
+    _fallbackTimer = Timer(_fallbackDuration, _markAnimCompleted);
+  }
+
+  void _markAnimCompleted() {
+    if (_animCompleted || _finished) return;
+    _hardTimeoutTimer?.cancel();
+    _fallbackTimer?.cancel();
+    if (!widget.holdUntilReady) {
+      _animCompleted = true;
+      _complete();
+      return;
+    }
+    if (mounted) {
+      setState(() => _animCompleted = true);
+    } else {
+      _animCompleted = true;
+    }
   }
 
   void _complete() {
@@ -191,34 +225,62 @@ class _MotionSplashScreenState extends State<MotionSplashScreen> {
         controller != null &&
         controller.value.isInitialized;
 
+    final showHoldLoader = _animCompleted && widget.holdUntilReady && !_finished;
+
     return ColoredBox(
       color: MotionSplashScreen.backgroundColor,
-      child: SizedBox.expand(
-        child: showVideo
-            ? FittedBox(
-                fit: BoxFit.contain,
-                child: SizedBox(
-                  width: controller.value.size.width > 0
-                      ? controller.value.size.width
-                      : 1080,
-                  height: controller.value.size.height > 0
-                      ? controller.value.size.height
-                      : 1920,
-                  child: VideoPlayer(controller),
-                ),
-              )
-            : (_useFallback
-                  ? const Center(
-                      child: Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 32),
-                        child: BrandLogo(
-                          variant: BrandLogoVariant.dark,
-                          width: 172,
-                          height: 172,
-                        ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          showVideo
+              ? Center(
+                  child: AspectRatio(
+                    aspectRatio:
+                        (controller.value.size.width > 0 &&
+                            controller.value.size.height > 0)
+                        ? controller.value.size.width /
+                              controller.value.size.height
+                        : 9 / 16,
+                    child: ClipRect(
+                      child: Transform.scale(
+                        scale: 1.01,
+                        child: VideoPlayer(controller),
                       ),
-                    )
-                  : const SizedBox.expand()),
+                    ),
+                  ),
+                )
+              : (_useFallback
+                    ? const Center(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 32),
+                          child: BrandLogo(
+                            variant: BrandLogoVariant.dark,
+                            width: 172,
+                            height: 172,
+                          ),
+                        ),
+                      )
+                    : const SizedBox.expand()),
+          if (showHoldLoader)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 36 + MediaQuery.paddingOf(context).bottom,
+              child: Center(
+                child: SizedBox(
+                  width: 120,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: const LinearProgressIndicator(
+                      minHeight: 3,
+                      backgroundColor: Color(0x38FFFFFF),
+                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

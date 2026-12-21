@@ -1,3 +1,4 @@
+import '../widgets/lease_rates.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
@@ -21,7 +22,7 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   int _index = 0;
   bool _retryingSync = false;
   bool? _sidebarCollapsedOverride;
@@ -33,11 +34,45 @@ class _MainShellState extends State<MainShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final user = context.read<AuthProvider>().user;
-      context.read<AppProvider>().bindSession('${user?['id']}');
+      final p=context.read<AppProvider>();
+      p.bindSession('${user?['id']}').then((_)=>_notify(p));
     });
+  }
+
+  bool _notifying = false;
+  Future<void> _notify(AppProvider p) async {
+    if (!mounted ||
+        _notifying ||
+        p.loading ||
+        p.refreshing ||
+        !p.isOnline ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _notifying = true;
+    try {
+      await notifyRates(context, p);
+    } finally {
+      _notifying = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || !mounted) return;
+    final p = context.read<AppProvider>();
+    p.refreshPeriod();
+    if (ModalRoute.of(context)?.isCurrent == true) p.loadAll().then((_) => _notify(p));
   }
 
   Future<void> _retrySync(AppProvider p) async {

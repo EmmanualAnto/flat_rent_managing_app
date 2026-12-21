@@ -60,7 +60,7 @@ class _MoveOutScreenState extends State<MoveOutScreen> {
                   final p = context.read<AppProvider>();
                   await p.moveOut(
                     _activeLease!.id!,
-                    DateTime.now().toIso8601String().split('T')[0],
+                    isoDay(indiaNow()),
                   );
                   if (!dCtx.mounted) return;
                   Navigator.pop(dCtx);

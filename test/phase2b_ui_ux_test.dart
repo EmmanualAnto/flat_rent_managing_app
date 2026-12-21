@@ -91,6 +91,8 @@ void main() {
     );
     await _pumpBounded(tester);
 
+    await tester.scrollUntilVisible(find.text('Sunrise Residency'),100,scrollable:find.byType(Scrollable).first);
+    await _pumpBounded(tester);
     expect(find.text('Sunrise Residency'), findsOneWidget);
     expect(find.text('A-101'), findsOneWidget);
     expect(find.text('B-201'), findsOneWidget);
@@ -167,7 +169,7 @@ void main() {
   });
 
   testWidgets('MainShell adapts to NavigationRail on tablet/desktop width', (tester) async {
-    tester.view.physicalSize = const Size(1024, 768);
+    tester.view.physicalSize = const Size(900, 768);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -251,6 +253,7 @@ void main() {
 
     final store = DataStore();
     await store.clearAllForCurrentUser();
+    await store.setDemoSeeded(true); await app.loadAll();
 
     final now = DateTime.now();
     final prevMonthDate = DateTime(now.year, now.month - 1, 1);
@@ -313,7 +316,7 @@ void main() {
     )));
     await tester.runAsync(() => app.addPayment(RentPayment(
       leaseId: l4!.id!, month: now.month, year: now.year,
-      amount: 10000, amountPaid: 13000, balance: -3000, paymentDate: curStart, status: 'paid',
+      amount: 10000, amountPaid: 13000, balance: 0, advanceCredit:3000, paymentKey:newPaymentKey(), paymentDate: curStart, status: 'paid',
     )));
     // 5. Zero balance (current month started, 0 pending & 0 advance).
     await tester.runAsync(() => app.createLease(Lease(
@@ -325,6 +328,8 @@ void main() {
 
     // Tile 1: Pending Rent ₹10000 + red dot
     final tile1 = find.byKey(ValueKey('flat_tile_${fPending!.id}'));
+    await tester.scrollUntilVisible(tile1,100,scrollable:find.byType(Scrollable).first);
+    await _pumpBounded(tester);
     expect(find.descendant(of: tile1, matching: find.text('Pending Rent')), findsOneWidget);
     expect(find.descendant(of: tile1, matching: find.text('₹10000')), findsOneWidget);
     expect(find.byKey(ValueKey('flat_pending_dot_${fPending.id}')), findsOneWidget);
@@ -341,10 +346,10 @@ void main() {
     expect(find.descendant(of: tile3, matching: find.text('Advance')), findsNothing);
     expect(find.byKey(ValueKey('flat_pending_dot_${fDiscounted.id}')), findsNothing);
 
-    // Tile 4: Genuine Advance ₹3000
+    // Tile 4: Prepaid current month (₹10,000) + unallocated advance (₹3,000) = ₹13,000 Advance
     final tile4 = find.byKey(ValueKey('flat_tile_${fAdvance!.id}'));
     expect(find.descendant(of: tile4, matching: find.text('Advance')), findsOneWidget);
-    expect(find.descendant(of: tile4, matching: find.text('₹3000')), findsOneWidget);
+    expect(find.descendant(of: tile4, matching: find.text('₹13000')), findsOneWidget);
     expect(find.byKey(ValueKey('flat_pending_dot_${fAdvance.id}')), findsNothing);
 
     // Tile 5: Zero balance -> No pending amount (monthly rent not shown on tile)

@@ -19,7 +19,6 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
   final _form = GlobalKey<FormState>();
   final _flatNoCtrl = TextEditingController();
   final _floorCtrl = TextEditingController();
-  final _rentCtrl = TextEditingController();
   int? _buildingId;
   bool get editing => widget.flat != null;
 
@@ -31,9 +30,6 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
       final flat = widget.flat!;
       _flatNoCtrl.text = flat.flatNumber;
       _floorCtrl.text = flat.floor;
-      _rentCtrl.text = flat.monthlyRent == flat.monthlyRent.roundToDouble()
-          ? flat.monthlyRent.toStringAsFixed(0)
-          : flat.monthlyRent.toString();
     }
   }
 
@@ -41,7 +37,6 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
   void dispose() {
     _flatNoCtrl.dispose();
     _floorCtrl.dispose();
-    _rentCtrl.dispose();
     super.dispose();
   }
 
@@ -60,7 +55,6 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
       buildingId: _buildingId!,
       flatNumber: _flatNoCtrl.text.trim(),
       floor: _floorCtrl.text.trim(),
-      monthlyRent: double.tryParse(_rentCtrl.text.trim()) ?? 0,
       status: widget.flat?.status ?? 'vacant',
       buildingName: selectedBuilding?.buildingName ?? widget.flat?.buildingName,
       tenant: widget.flat?.tenant,
@@ -199,26 +193,6 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
                             labelText: 'Floor (optional, e.g. G, 1, 2)',
                             prefixIcon: Icon(Icons.layers_outlined),
                           ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextFormField(
-                          controller: _rentCtrl,
-                          textInputAction: TextInputAction.done,
-                          decoration: const InputDecoration(
-                            labelText: 'Monthly Rent (₹) *',
-                            prefixIcon: Icon(Icons.currency_rupee),
-                          ),
-                          keyboardType: TextInputType.number,
-                          validator: (v) {
-                            if (v == null || v.trim().isEmpty) {
-                              return 'Enter monthly rent';
-                            }
-                            final parsed = double.tryParse(v.trim());
-                            if (parsed == null || parsed < 0) {
-                              return 'Enter a valid rent amount';
-                            }
-                            return null;
-                          },
                         ),
                       ],
                     ),

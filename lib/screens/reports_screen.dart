@@ -23,8 +23,8 @@ class ReportsScreen extends StatefulWidget {
 
 class _ReportsScreenState extends State<ReportsScreen> {
   int? _buildingId;
-  int _month = DateTime.now().month;
-  int _year = DateTime.now().year;
+  int _month = indiaNow().month;
+  int _year = indiaNow().year;
   String _statusFilter = 'all';
   final _searchCtrl = TextEditingController();
   List<Map<String, dynamic>> _reportData = [];
@@ -92,116 +92,97 @@ class _ReportsScreenState extends State<ReportsScreen> {
       final building = p.getBuilding(flat.buildingId);
       final buildingName = building?.buildingName ?? flat.buildingName ?? '';
       final flatLeases = p.getLeasesByFlat(flat.id!);
-      Lease? leaseForMonth;
-      for (var l in flatLeases) {
-        final startParts = l.leaseStart.split('-');
-        if (startParts.length < 3) continue;
-        final startY = int.tryParse(startParts[0]) ?? 0;
-        final startM = int.tryParse(startParts[1]) ?? 0;
-        if (startY > year || (startY == year && startM > month)) continue;
-        final endStr = l.moveOutDate ?? l.leaseEnd;
-        final endParts = endStr.split('-');
-        if (endParts.length >= 3) {
-          final endY = int.tryParse(endParts[0]) ?? 9999;
-          final endM = int.tryParse(endParts[1]) ?? 9999;
-          if (endY < year || (endY == year && endM < month)) continue;
+      final period = DateTime(year, month);
+      final matches = flatLeases.where((l) {
+        final end = DateTime.tryParse(l.moveOutDate ?? '');
+        return !period.isBefore(l.startMonth) && (end == null || !period.isAfter(rentalMonth(end)));
+      }).toList();
+      if (matches.isEmpty && !_showVacant) continue;
+      for (final leaseForMonth in <Lease?>[...matches, if (matches.isEmpty) null]) {
+        final tenant = leaseForMonth != null ? p.getTenant(leaseForMonth.tenantId) : null;
+        final rawTenantName = leaseForMonth != null
+            ? (tenant?.name ?? leaseForMonth.tenantName ?? '')
+            : '';
+        final String? tenantName = rawTenantName.trim().isNotEmpty ? rawTenantName.trim() : null;
+        if (search.isNotEmpty) {
+          final flatMatches = flatNumber.toLowerCase().contains(search);
+          final tenantMatches = (tenantName ?? '').toLowerCase().contains(search);
+          final buildingMatches = buildingName.toLowerCase().contains(search);
+          if (!flatMatches && !tenantMatches && !buildingMatches) continue;
         }
-        leaseForMonth = l;
-        break;
-      }
-      if (leaseForMonth == null) {
-        if (!_showVacant) continue;
-      }
-      final tenant = leaseForMonth != null ? p.getTenant(leaseForMonth.tenantId) : null;
-      final rawTenantName = leaseForMonth != null
-          ? (tenant?.name ?? leaseForMonth.tenantName ?? '')
-          : '';
-      final String? tenantName = rawTenantName.trim().isNotEmpty ? rawTenantName.trim() : null;
-      if (search.isNotEmpty) {
-        final flatMatches = flatNumber.toLowerCase().contains(search);
-        final tenantMatches = (tenantName ?? '').toLowerCase().contains(search);
-        final buildingMatches = buildingName.toLowerCase().contains(search);
-        if (!flatMatches && !tenantMatches && !buildingMatches) continue;
-      }
-      final monthlyRent = leaseForMonth != null ? p.rentFor(leaseForMonth) : flat.monthlyRent;
-      final leasePayments = leaseForMonth != null ? p.getPaymentsByLease(leaseForMonth.id!) : const <RentPayment>[];
-      double allocatedAmount = 0;
-      double outstanding = 0;
-      double discountThisMonth = 0;
-      double netMonthRent = monthlyRent;
-      double advanceAmount = 0;
-      final monthPayments = leasePayments.where((pmt) => pmt.month == month && pmt.year == year).toList();
-      final paymentMethods = monthPayments.map((pmt) => pmt.paymentMethod).toSet().join(', ');
-      final lastPaymentDate = monthPayments.isNotEmpty
-          ? (monthPayments.map((pmt) => pmt.paymentDate).toList()..sort()).last
-          : null;
-      String st;
-      if (tenantName == null || leaseForMonth == null) {
-        st = 'vacant';
-        netMonthRent = 0;
-      } else {
-        final sp = leaseForMonth.leaseStart.split('-');
-        final sy = sp.length >= 3 ? int.tryParse(sp[0]) ?? year : year;
-        final sm = sp.length >= 2 ? int.tryParse(sp[1]) ?? month : month;
-        final monthsCount = (year - sy) * 12 + (month - sm) + 1;
-        final count = monthsCount > 0 ? monthsCount : 0;
-
-        double discountsThroughMonth = 0;
-        double discountsBeforeMonth = 0;
-        for (int i = 0; i < count; i++) {
-          final m = ((sm + i - 1) % 12) + 1;
-          final y = sy + ((sm + i - 1) ~/ 12);
-          final mDisc = RentCalculator.monthDiscount(leasePayments, m, y, monthlyRent);
-          discountsThroughMonth += mDisc;
-          if (i < count - 1) discountsBeforeMonth += mDisc;
-        }
-        discountThisMonth = RentCalculator.monthDiscount(leasePayments, month, year, monthlyRent);
-        final totalPaid = leasePayments.fold<double>(0, (s, pmt) => s + pmt.amountPaid);
-
-        // Rent owed from the start of the lease through the report month.
-        final rentDue = monthlyRent * count - discountsThroughMonth;
-        final rentDueBefore = monthlyRent * (count > 0 ? count - 1 : 0) - discountsBeforeMonth;
-
-        // Every payment counts as credit, including advance payments made
-        // before the lease started or for future months. Discounts reduce the
-        // net rent due for the month and are never counted as cash collected.
-        netMonthRent = (monthlyRent - discountThisMonth).clamp(0.0, monthlyRent).toDouble();
-        final creditBefore = totalPaid - rentDueBefore;
-        allocatedAmount = creditBefore.clamp(0.0, netMonthRent).toDouble();
-        outstanding = (netMonthRent - allocatedAmount).clamp(0.0, double.infinity).toDouble();
-
-        final creditAfter = totalPaid - rentDue;
-        if (creditAfter > 0.5) {
-          st = 'advance_paid';
-          advanceAmount = creditAfter;
-        } else if (creditAfter >= -0.5) {
-          st = 'paid';
-        } else if (allocatedAmount > 0.5) {
-          st = 'partial';
+        final monthlyRent = leaseForMonth?.rate(DateTime(year, month)) ?? 0.0;
+        final leasePayments = leaseForMonth != null
+            ? p.getPaymentsByLease(leaseForMonth.id!)
+            : const <RentPayment>[];
+        double allocatedAmount = 0;
+        double outstanding = 0;
+        double discountThisMonth = 0;
+        double netMonthRent = monthlyRent;
+        double advanceAmount = 0;
+        double creditApplied = 0;
+        final monthPayments = leasePayments
+            .where((pmt) => pmt.month == month && pmt.year == year)
+            .toList();
+        final paymentMethods = monthPayments.map((pmt) => pmt.paymentMethod).toSet().join(', ');
+        final lastPaymentDate = monthPayments.isNotEmpty
+            ? (monthPayments.map((pmt) => pmt.paymentDate).toList()..sort()).last
+            : null;
+        String st;
+        if (tenantName == null || leaseForMonth == null) {
+          st = 'vacant';
+          netMonthRent = 0;
         } else {
-          st = 'pending';
+          final preview = RentCalculator.previewCollection(
+            lease: leaseForMonth,
+            monthlyRent: monthlyRent,
+            leasePayments: leasePayments,
+            payMonth: month,
+            payYear: year,
+            enteredDiscount: 0,
+            enteredPaid: 0,
+          );
+          creditApplied=preview.appliedCredit;
+          discountThisMonth = preview.previousDiscount;
+          netMonthRent = preview.netRentForPeriod;
+          outstanding = preview.remainingPayableBeforeEntry;
+          allocatedAmount = netMonthRent - outstanding;
+          final creditAfter = preview.outgoingCredit - outstanding;
+          if (creditAfter > 0.005) {
+            st = 'advance_paid';
+            advanceAmount = creditAfter;
+          } else if (creditAfter >= -0.005) {
+            st = 'paid';
+          } else if (allocatedAmount > 0.005) {
+            st = 'partial';
+          } else {
+            st = 'pending';
+          }
         }
+        if (status != 'all' && status != st) continue;
+        rows.add({
+          'flatNumber': flatNumber,
+          'buildingName': buildingName,
+          'tenantName': tenantName,
+          'tenantPhone': tenant?.phone ?? leaseForMonth?.tenantPhone,
+          'status': st,
+          'monthlyRent': monthlyRent,
+          'discount': discountThisMonth,
+          'netRent': netMonthRent,
+          'allocatedAmount': allocatedAmount,
+          'outstanding': outstanding,
+          'advanceAmount': advanceAmount,
+          'cashReceived': monthPayments.fold<double>(0,(total,p)=>total+p.amountPaid),
+          'advanceCreated': monthPayments.fold<double>(0,(total,p)=>total+p.advance),
+          'creditApplied': creditApplied,
+          'paymentMethod': paymentMethods.isNotEmpty ? paymentMethods : null,
+          'paymentDate': lastPaymentDate,
+          'leaseStart': leaseForMonth?.leaseStart,
+          'leaseEnd': leaseForMonth?.leaseEnd,
+          'leaseId': leaseForMonth?.id,
+        });
       }
-      if (status != 'all' && status != st) continue;
-      rows.add({
-        'flatNumber': flatNumber,
-        'buildingName': buildingName,
-        'tenantName': tenantName,
-        'tenantPhone': tenant?.phone ?? leaseForMonth?.tenantPhone,
-        'status': st,
-        'monthlyRent': monthlyRent,
-        'discount': discountThisMonth,
-        'netRent': netMonthRent,
-        'allocatedAmount': allocatedAmount,
-        'outstanding': outstanding,
-        'advanceAmount': advanceAmount,
-        'paymentMethod': paymentMethods.isNotEmpty ? paymentMethods : null,
-        'paymentDate': lastPaymentDate,
-        'leaseStart': leaseForMonth?.leaseStart,
-        'leaseEnd': leaseForMonth?.leaseEnd,
-        'leaseId': leaseForMonth?.id,
-      });
     }
+
     if (gen != _reportGeneration) return;
     if (notify) {
       if (mounted) {
@@ -237,6 +218,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     .toDouble())),
       );
   double get _totalCollected => _reportData.fold<double>(0, (s, r) => s + ((r['allocatedAmount'] as num?)?.toDouble() ?? 0));
+  double get _totalCashReceived => _reportData.fold<double>(0, (s, r) => s + ((r['cashReceived'] as num?)?.toDouble() ?? 0));
+  double get _totalCreditApplied => _reportData.fold<double>(0, (s, r) => s + ((r['creditApplied'] as num?)?.toDouble() ?? 0));
   double get _totalOutstanding => _reportData.fold<double>(0, (s, r) => s + ((r['outstanding'] as num?)?.toDouble() ?? 0));
 
   Color _statusColor(String status) {
@@ -271,7 +254,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           _statusFilter == 'all' ? 'All' : _statusLabel(_statusFilter),
       searchQuery: _searchCtrl.text.trim(),
       includeVacant: _showVacant,
-      generatedAt: DateTime.now(),
+      generatedAt: indiaNow(),
       rows: List<Map<String, dynamic>>.from(_reportData),
     );
   }
@@ -350,7 +333,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Future<void> _showPeriodPicker() async {
     int tempMonth = _month;
     int tempYear = _year;
-    final years = List.generate(10, (i) => DateTime.now().year - 2 + i);
+    final years = List.generate(10, (i) => indiaNow().year - 2 + i);
     if (!years.contains(tempYear)) years.add(tempYear);
     years.sort();
 
@@ -430,7 +413,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Future<void> _showFilterPanel() async {
     String tempStatus = _statusFilter;
     bool tempVacant = _showVacant;
-    final tempSearch = TextEditingController(text: _searchCtrl.text);
+    var tempSearch=_searchCtrl.text; var resetKey=0;
 
     await R.showAdaptiveSheetOrDialog<void>(
       context,
@@ -439,7 +422,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         builder: (dCtx, setDlg) {
           final hasAny = tempStatus != 'all' ||
               tempVacant ||
-              tempSearch.text.trim().isNotEmpty;
+              tempSearch.trim().isNotEmpty;
           return SafeArea(
             top: false,
             child: Padding(
@@ -463,7 +446,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         if (hasAny)
                           TextButton(
                             onPressed: () {
-                              tempSearch.clear();
+                              tempSearch='';resetKey++;
                               setDlg(() {
                                 tempStatus = 'all';
                                 tempVacant = false;
@@ -475,18 +458,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
-                      controller: tempSearch,
+                      key:ValueKey(resetKey), initialValue:tempSearch,
                       decoration: InputDecoration(
                         labelText: 'Search flat or tenant',
                         prefixIcon: const Icon(Icons.search, size: 19),
-                        suffixIcon: tempSearch.text.isNotEmpty
+                        suffixIcon: tempSearch.isNotEmpty
                             ? IconButton(
                                 icon: const Icon(Icons.clear, size: 17),
-                                onPressed: () => setDlg(() => tempSearch.clear()),
+                                onPressed: () => setDlg(() {tempSearch='';resetKey++;}),
                               )
                             : null,
                       ),
-                      onChanged: (_) => setDlg(() {}),
+                      onChanged: (v) => setDlg(() {tempSearch=v;}),
                     ),
                     const SizedBox(height: 14),
                     const Text(
@@ -542,7 +525,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         Expanded(
                           child: ElevatedButton(
                             onPressed: () {
-                              _searchCtrl.text = tempSearch.text;
+                              _searchCtrl.text = tempSearch;
                               setState(() {
                                 _statusFilter = tempStatus;
                                 _showVacant = tempVacant;
@@ -563,7 +546,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
         },
       ),
     );
-    tempSearch.dispose();
   }
 
   String _monthName(int m) {
@@ -668,12 +650,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(
+                        if(MediaQuery.sizeOf(context).width>=380)const Icon(
                           Icons.business_outlined,
                           size: 16,
                           color: AppTheme.primaryDark,
                         ),
-                        const SizedBox(width: 6),
+                        if(MediaQuery.sizeOf(context).width>=380) const SizedBox(width: 6),
                         Expanded(
                           child: Text(
                             bName,
@@ -790,6 +772,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
             netRentDue: _totalNetRentDue,
             settledRent: _totalCollected,
             outstandingRent: _totalOutstanding,
+            cashReceived: _totalCashReceived,
+            creditApplied: _totalCreditApplied,
           ),
       ],
     );
@@ -1058,16 +1042,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         ),
                       ),
                     ),
-                    Text(
+                    Flexible(child:FittedBox(fit:BoxFit.scaleDown, child:Text(
                       '${item.rows.length} ${item.rows.length == 1 ? 'flat' : 'flats'}',
                       style: const TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                         color: AppTheme.textSecondary,
                       ),
-                    ),
+                    ))),
                     const SizedBox(width: 10),
-                    Text(
+                    Flexible(flex:2,child:FittedBox(fit:BoxFit.scaleDown,child:Text(
                       item.pending > 0
                           ? 'Pending ₹${item.pending.toStringAsFixed(0)}'
                           : 'Settled',
@@ -1078,7 +1062,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                             ? AppTheme.danger
                             : AppTheme.success,
                       ),
-                    ),
+                    ))),
                   ],
                 ),
               ),
@@ -1100,6 +1084,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final sColor = _statusColor(status);
     final tenantName = r['tenantName']?.toString();
     final paid = (r['allocatedAmount'] as num?)?.toDouble() ?? 0;
+    final cashReceived = (r['cashReceived'] as num?)?.toDouble() ?? 0;
+    final creditApplied = (r['creditApplied'] as num?)?.toDouble() ?? 0;
     final outstanding = (r['outstanding'] as num?)?.toDouble() ?? 0;
     final discount = (r['discount'] as num?)?.toDouble() ?? 0;
 
@@ -1169,6 +1155,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
                           : FontWeight.normal,
                     ),
                   ),
+                  if (creditApplied > 0.005 || (cashReceived - paid).abs() > 0.005)
+                    Text(
+                      [
+                        'Cash ₹${moneyInput(cashReceived)}',
+                        if (creditApplied > 0.005)
+                          'Credit ₹${moneyInput(creditApplied)}',
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppTheme.info,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -1340,6 +1341,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 _dlgRow('Discount', '-₹${discount.toStringAsFixed(0)}'),
               _dlgRow('Net Payable', '₹${netRent.toStringAsFixed(0)}'),
               _dlgRow('Settled Amount', '₹${paid.toStringAsFixed(0)}'),
+              if (r['cashReceived'] != null)
+                _dlgRow('Cash received', '₹${moneyInput(r['cashReceived'])}'),
+              if ((r['creditApplied'] ?? 0) > 0)
+                _dlgRow('Prior credit applied', '₹${moneyInput(r['creditApplied'])}'),
+              if ((r['advanceCreated'] ?? 0) > 0)
+                _dlgRow('Advance recorded', '₹${moneyInput(r['advanceCreated'])}'),
               _dlgRow('Outstanding', '₹${outstanding.toStringAsFixed(0)}'),
               if (r['paymentMethod'] != null)
                 _dlgRow('Method', r['paymentMethod'].toString()),
@@ -1462,12 +1469,16 @@ class SummaryBar extends StatelessWidget {
   final double netRentDue;
   final double settledRent;
   final double outstandingRent;
+  final double cashReceived;
+  final double creditApplied;
 
   const SummaryBar({
     super.key,
     required this.netRentDue,
     required this.settledRent,
     required this.outstandingRent,
+    this.cashReceived = 0,
+    this.creditApplied = 0,
   });
 
   @override
@@ -1475,30 +1486,54 @@ class SummaryBar extends StatelessWidget {
     return Container(
       color: AppTheme.cardBg,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-      child: Row(
+      child: Column(
         children: [
-          Expanded(
-            child: _metric(
-              'Net Rent Due',
-              '₹${netRentDue.toStringAsFixed(0)}',
-              AppTheme.primaryDark,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: _metric(
+                  'Net Rent Due',
+                  '₹${netRentDue.toStringAsFixed(0)}',
+                  AppTheme.primaryDark,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _metric(
+                  'Settled Rent',
+                  '₹${settledRent.toStringAsFixed(0)}',
+                  AppTheme.success,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _metric(
+                  'Outstanding',
+                  '₹${outstandingRent.toStringAsFixed(0)}',
+                  outstandingRent > 0 ? AppTheme.danger : AppTheme.textSecondary,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _metric(
-              'Settled Rent',
-              '₹${settledRent.toStringAsFixed(0)}',
-              AppTheme.success,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _metric(
-              'Outstanding',
-              '₹${outstandingRent.toStringAsFixed(0)}',
-              outstandingRent > 0 ? AppTheme.danger : AppTheme.textSecondary,
-            ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: _metric(
+                  'Cash Received',
+                  '₹${moneyInput(cashReceived)}',
+                  cashReceived > 0 ? AppTheme.primary : AppTheme.textSecondary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _metric(
+                  'Credit Applied',
+                  '₹${moneyInput(creditApplied)}',
+                  creditApplied > 0 ? AppTheme.info : AppTheme.textSecondary,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -1600,6 +1635,8 @@ class ReportDataTable extends StatelessWidget {
         DataColumn(label: Text('Discount', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
         DataColumn(label: Text('Net Rent', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
         DataColumn(label: Text('Settled', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
+        DataColumn(label: Text('Cash Received', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
+        DataColumn(label: Text('Credit Applied', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
         DataColumn(label: Text('Pending', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12)), numeric: true),
         DataColumn(label: Text('Status', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
         DataColumn(label: Text('Actions', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
@@ -1611,6 +1648,8 @@ class ReportDataTable extends StatelessWidget {
         final discount = (r['discount'] as num?)?.toDouble() ?? 0;
         final netRent = (originalRent - discount).clamp(0, originalRent).toDouble();
         final settled = (r['allocatedAmount'] as num?)?.toDouble() ?? 0;
+        final cashReceived = (r['cashReceived'] as num?)?.toDouble() ?? 0;
+        final creditApplied = (r['creditApplied'] as num?)?.toDouble() ?? 0;
         final pending = (r['outstanding'] as num?)?.toDouble() ?? 0;
 
         return DataRow(
@@ -1644,6 +1683,20 @@ class ReportDataTable extends StatelessWidget {
               style: AppTheme.moneyStyle(
                 fontSize: 12.5,
                 color: settled > 0 ? AppTheme.success : AppTheme.textSecondary,
+              ),
+            )),
+            DataCell(Text(
+              cashReceived > 0 ? '₹${moneyInput(cashReceived)}' : '-',
+              style: AppTheme.moneyStyle(
+                fontSize: 12.5,
+                color: cashReceived > 0 ? AppTheme.primary : AppTheme.textSecondary,
+              ),
+            )),
+            DataCell(Text(
+              creditApplied > 0 ? '₹${moneyInput(creditApplied)}' : '-',
+              style: AppTheme.moneyStyle(
+                fontSize: 12.5,
+                color: creditApplied > 0 ? AppTheme.info : AppTheme.textSecondary,
               ),
             )),
             DataCell(Text(

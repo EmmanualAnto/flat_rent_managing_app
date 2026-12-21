@@ -197,7 +197,7 @@ class WhatsAppHelper {
     String? buildingName,
     DateTime? asOf,
   }) {
-    final nowRaw = asOf ?? DateTime.now();
+    final nowRaw = asOf ?? indiaNow();
     final today = DateTime(nowRaw.year, nowRaw.month, nowRaw.day);
 
     final lastDayOfMonth = DateTime(today.year, today.month + 1, 0).day;
@@ -225,7 +225,7 @@ class WhatsAppHelper {
     final priorUnpaid = multiPrior.unpaidPeriods;
     final priorTotal = multiPrior.totalOutstanding;
     final currentRemaining = currentPreview.remainingPayableBeforeEntry;
-    final hasCurrentDue = currentRemaining > 0.5;
+    final hasCurrentDue = currentRemaining > 0.005;
     final isCurrentPastDue = today.isAfter(currentDueDate);
     final isCurrentDueToday = today.isAtSameMomentAs(currentDueDate);
 
@@ -273,13 +273,13 @@ class WhatsAppHelper {
         (
           label: _formatPeriod(p.month, p.year),
           remaining: p.netPayable,
-          partial: p.previousPaid > 0.5,
+          partial: p.previousPaid + p.advanceCreditApplied > 0.005,
         ),
       if (hasCurrentDue && isCurrentPastDue)
         (
           label: currentPeriodLabel,
           remaining: currentRemaining,
-          partial: currentPreview.alreadyPaid > 0.5,
+          partial: currentPreview.alreadyPaid + currentPreview.appliedCredit > 0.005,
         ),
     ];
 
@@ -368,7 +368,7 @@ class WhatsAppHelper {
     }
 
     // 4. Current period due today or upcoming (never classified as overdue)
-    final isPartial = currentPreview.alreadyPaid > 0.5;
+    final isPartial = currentPreview.alreadyPaid + currentPreview.appliedCredit > 0.005;
     final daysUntilDue = currentDueDate.difference(today).inDays;
     final scenario = isCurrentDueToday
         ? ReminderScenario.dueToday

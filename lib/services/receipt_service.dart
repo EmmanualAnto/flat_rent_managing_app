@@ -196,12 +196,12 @@ class ReceiptService {
                 text: shareLabel,
               );
             } else {
-              final res = await WhatsappSharePlus.shareImageToWhatsapp(
-                imagePath: file.path,
+              final res = await WhatsAppShare.share(
+                files: [ShareFile.fromPath(file.path)],
                 phone: phoneNorm.e164Digits!,
                 text: shareLabel,
               );
-              sharedDirectly = res == true;
+              sharedDirectly = res.isSuccess;
             }
           } catch (_) {
             sharedDirectly = false;
@@ -245,7 +245,7 @@ class ReceiptService {
       if (kIsWeb) {
         final shareFn = shareFilesOverride ??
             (List<XFile> files, {String? subject}) =>
-                Share.shareXFiles(files, subject: subject);
+                SharePlus.instance.share(ShareParams(files:files,subject:subject));
         await shareFn([
           XFile.fromData(
             bytes,

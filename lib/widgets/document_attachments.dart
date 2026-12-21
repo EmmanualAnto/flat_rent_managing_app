@@ -194,7 +194,7 @@ class _DocumentsEditorState extends State<DocumentsEditor> {
       if (mounted) setState(() => _busyMessage = 'Saving documents...');
       await widget.onChanged([...widget.documents, ...picked]);
     } catch (e) {
-      if (mounted) {
+      if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(e.toString()),
@@ -368,9 +368,9 @@ class _DocumentViewerState extends State<DocumentViewer> {
     setState(() => _sharing = true);
     try {
       final bytes = _bytes;
-      await Share.shareXFiles([
+      await SharePlus.instance.share(ShareParams(files:[
         XFile.fromData(bytes, mimeType: documentMime(widget.doc), name: _name),
-      ], text: widget.doc['name'] ?? _name);
+      ], text: widget.doc['name'] ?? _name));
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

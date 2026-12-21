@@ -1,3 +1,5 @@
+import 'dart:math';
+
 class Building {
   final int? id;
   final String buildingName;
@@ -104,10 +106,45 @@ class Lease {
   final String? buildingName;
   final int? buildingId;
 
-  Lease({this.id, required this.tenantId, required this.flatId, required this.leaseStart, required this.leaseEnd, this.monthlyRent = 0, this.advanceMonths = 0, this.securityDeposit = 0, this.moveOutDate, this.tenantName, this.tenantPhone, this.tenantAddress, this.flatNumber, this.buildingName, this.buildingId});
+  final List<RentChange> changes;
+  DateTime get startMonth => rentalMonth(DateTime.parse(leaseStart));
+  double rate(DateTime period) {
+    var result = monthlyRent;
+    DateTime? latest;
+    final end = moveOutDate == null ? null : rentalMonth(DateTime.parse(moveOutDate!));
+    for (final c in changes) {
+      if (c.date.isAfter(period) || (end != null && c.date.isAfter(end))) continue;
+      if (latest == null || c.date.isAfter(latest)) {
+        result = c.amount;
+        latest = c.date;
+      }
+    }
+    return result;
+  }
+
+  double get currentRent => rate(indiaNow());
+  Lease({
+    this.changes = const [],
+    this.id,
+    required this.tenantId,
+    required this.flatId,
+    required this.leaseStart,
+    required this.leaseEnd,
+    this.monthlyRent = 0,
+    this.advanceMonths = 0,
+    this.securityDeposit = 0,
+    this.moveOutDate,
+    this.tenantName,
+    this.tenantPhone,
+    this.tenantAddress,
+    this.flatNumber,
+    this.buildingName,
+    this.buildingId,
+  });
 
   Map<String, dynamic> toMap() => {
     if (id != null) 'id': id, 'tenantId': tenantId, 'flatId': flatId,
+    if(changes.isNotEmpty) 'lease_rates':changes.map((c)=>c.toMap()).toList(),
     'leaseStart': leaseStart, 'leaseEnd': leaseEnd, 'monthlyRent': monthlyRent,
     'advanceMonths': advanceMonths, 'securityDeposit': securityDeposit,
     if (moveOutDate != null) 'moveOutDate': moveOutDate,
@@ -118,6 +155,7 @@ class Lease {
   };
 
   factory Lease.fromMap(Map<String, dynamic> m) => Lease(
+    changes: (m['lease_rates'] as List? ?? []).map((c)=>RentChange.fromMap(c)).toList(),
     id: m['id'] as int?, tenantId: m['tenantId'] as int, flatId: m['flatId'] as int,
     leaseStart: m['leaseStart'] as String, leaseEnd: m['leaseEnd'] as String,
     monthlyRent: (m['monthlyRent'] as num?)?.toDouble() ?? 0,
@@ -132,6 +170,7 @@ class Lease {
 
   Lease copyWith({
     int? id,
+    List<RentChange>? changes,
     int? tenantId,
     int? flatId,
     String? leaseStart,
@@ -147,6 +186,7 @@ class Lease {
     String? buildingName,
     int? buildingId,
   }) => Lease(
+    changes: changes??this.changes,
     id: id ?? this.id,
     tenantId: tenantId ?? this.tenantId,
     flatId: flatId ?? this.flatId,
@@ -186,11 +226,22 @@ class RentPayment {
   final int? flatId;
   final double? monthlyRent;
 
-  RentPayment({this.id, required this.leaseId, required this.month, required this.year, this.amount = 0, this.amountPaid = 0, this.balance = 0, required this.paymentDate, this.paymentMethod = 'Cash', this.status = 'not_paid', this.settled = false, this.discount = 0, this.tenantName, this.flatNumber, this.buildingName, this.buildingId, this.tenantId, this.flatId, this.monthlyRent});
+  /// Null on legacy entries, whose signed balance must remain intact.
+  final double? advanceCredit;
+  final String? paymentKey;
+  double get advance => advanceCredit ?? (balance < 0 ? -balance : 0);
+  double get rentCash => (amountPaid - advance).clamp(0.0, amountPaid).toDouble();
+  bool get advanceOnly => advance > 0 && rentCash == 0 && discount == 0;
+  double get receiptBalance => advance > 0 ? -advance : balance;
+
+  RentPayment({this.advanceCredit, this.paymentKey, this.id, required this.leaseId, required this.month, required this.year, this.amount = 0, this.amountPaid = 0, this.balance = 0, required this.paymentDate, this.paymentMethod = 'Cash', this.status = 'not_paid', this.settled = false, this.discount = 0, this.tenantName, this.flatNumber, this.buildingName, this.buildingId, this.tenantId, this.flatId, this.monthlyRent});
 
   Map<String, dynamic> toMap() => {
     if (id != null) 'id': id, 'leaseId': leaseId, 'month': month, 'year': year,
+    if (advanceCredit != null) 'advance_credit': advanceCredit,
+    if (paymentKey != null) 'payment_key': paymentKey,
     'amount': amount, 'amountPaid': amountPaid, 'balance': balance,
+    if(monthlyRent!=null) 'monthlyRent':monthlyRent,
     'paymentDate': paymentDate, 'paymentMethod': paymentMethod, 'status': status,
     'settled': settled, 'discount': discount,
     if (tenantName != null) 'tenantName': tenantName,
@@ -202,6 +253,8 @@ class RentPayment {
     id: (m['id'] as num?)?.toInt(), leaseId: (m['leaseId'] as num).toInt(),
     month: (m['month'] as num).toInt(), year: (m['year'] as num).toInt(),
     amount: (m['amount'] as num?)?.toDouble() ?? 0,
+    advanceCredit: (m['advance_credit'] as num?)?.toDouble(),
+    paymentKey: m['payment_key'] as String?,
     amountPaid: (m['amountPaid'] as num?)?.toDouble() ?? 0,
     balance: (m['balance'] as num?)?.toDouble() ?? 0,
     paymentDate: m['paymentDate'] as String,
@@ -216,6 +269,8 @@ class RentPayment {
   );
 
   RentPayment copyWith({
+    double? advanceCredit,
+    String? paymentKey,
     int? id,
     int? leaseId,
     int? month,
@@ -236,6 +291,8 @@ class RentPayment {
     int? flatId,
     double? monthlyRent,
   }) => RentPayment(
+    advanceCredit: advanceCredit ?? this.advanceCredit,
+    paymentKey: paymentKey ?? this.paymentKey,
     id: id ?? this.id,
     leaseId: leaseId ?? this.leaseId,
     month: month ?? this.month,
@@ -256,4 +313,43 @@ class RentPayment {
     flatId: flatId ?? this.flatId,
     monthlyRent: monthlyRent ?? this.monthlyRent,
   );
+}
+
+DateTime indiaNow([DateTime? instant]) {
+  final d = (instant ?? DateTime.now()).toUtc().add(const Duration(hours: 5, minutes: 30));
+  return DateTime(d.year, d.month, d.day, d.hour, d.minute, d.second);
+}
+
+DateTime rentalMonth(DateTime d) => DateTime(d.year, d.month);
+String isoDay(DateTime d) => d.toIso8601String().substring(0, 10);
+bool validRent(double n) =>
+    n.isFinite && n >= 0.01 && n < 1e10 && (n * 100 - (n * 100).round()).abs() < 0.0001;
+
+class RentChange {
+  final int id;
+  final DateTime date;
+  final double amount;
+  final bool acknowledged;
+  const RentChange(this.id, this.date, this.amount, {this.acknowledged = false});
+  factory RentChange.fromMap(Map<String, dynamic> m) => RentChange(
+    m['id'],
+    DateTime.parse(m['effective']),
+    (m['amount'] as num).toDouble(),
+    acknowledged: m['acknowledged'] ?? false,
+  );
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'effective': isoDay(date),
+    'amount': amount,
+    'acknowledged': acknowledged,
+  };
+  bool due(DateTime now) => !acknowledged && !date.isAfter(now);
+}
+
+String moneyInput(double n) => n.toStringAsFixed(n % 1 == 0 ? 0 : 2);
+
+/// One identifier per attempted cash entry, retained across transport retries.
+String newPaymentKey(){
+  final random=Random.secure();
+  return List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
 }

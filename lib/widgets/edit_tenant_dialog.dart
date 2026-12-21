@@ -46,7 +46,6 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
   late final TextEditingController _idProofCtrl;
 
   // Active lease controllers (populated if an active lease exists).
-  final _rentCtrl = TextEditingController();
   final _advanceCtrl = TextEditingController();
   final _depositCtrl = TextEditingController();
   DateTime? _leaseStart;
@@ -143,10 +142,6 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
     }
     _activeLease = active;
     if (active != null) {
-      final currentRent = p.rentFor(active);
-      _rentCtrl.text = currentRent == currentRent.roundToDouble()
-          ? currentRent.toStringAsFixed(0)
-          : currentRent.toString();
       _advanceCtrl.text = active.advanceMonths.toString();
       _depositCtrl.text = active.securityDeposit == active.securityDeposit.roundToDouble()
           ? active.securityDeposit.toStringAsFixed(0)
@@ -174,7 +169,6 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
     _ksebCtrl.dispose();
     _addressCtrl.dispose();
     _idProofCtrl.dispose();
-    _rentCtrl.dispose();
     _advanceCtrl.dispose();
     _depositCtrl.dispose();
     super.dispose();
@@ -324,14 +318,11 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
       if (active != null && active.id != null) {
         final nextStart = _leaseStart != null ? _fmtIsoDate(_leaseStart!) : active.leaseStart;
         final nextEnd = _leaseEnd != null ? _fmtIsoDate(_leaseEnd!) : active.leaseEnd;
-        final nextRent = double.tryParse(_rentCtrl.text.trim()) ?? p.rentFor(active);
         final nextAdvance = int.tryParse(_advanceCtrl.text.trim()) ?? 0;
         final nextDeposit = double.tryParse(_depositCtrl.text.trim()) ?? 0;
 
         final leaseChanged = nextStart != active.leaseStart ||
             nextEnd != active.leaseEnd ||
-            nextRent != active.monthlyRent ||
-            nextRent != p.rentFor(active) ||
             nextAdvance != active.advanceMonths ||
             nextDeposit != active.securityDeposit;
 
@@ -340,7 +331,6 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
             active.copyWith(
               leaseStart: nextStart,
               leaseEnd: nextEnd,
-              monthlyRent: nextRent,
               advanceMonths: nextAdvance,
               securityDeposit: nextDeposit,
             ),
@@ -555,26 +545,6 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                                 ),
                               ),
                             ],
-                          ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                            controller: _rentCtrl,
-                            keyboardType: TextInputType.number,
-                            textInputAction: TextInputAction.next,
-                            decoration: const InputDecoration(
-                              labelText: 'Monthly Rent (₹) *',
-                              prefixIcon: Icon(Icons.currency_rupee),
-                            ),
-                            validator: (v) {
-                              if (v == null || v.trim().isEmpty) {
-                                return 'Enter monthly rent';
-                              }
-                              final n = double.tryParse(v.trim());
-                              if (n == null || n < 0) {
-                                return 'Enter a valid rent amount';
-                              }
-                              return null;
-                            },
                           ),
                           const SizedBox(height: 12),
                           Row(
