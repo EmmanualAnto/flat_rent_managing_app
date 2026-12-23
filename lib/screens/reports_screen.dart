@@ -5,6 +5,7 @@ import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../services/receipt_service.dart';
 import '../services/report_export_service.dart';
+import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../responsive.dart';
 import '../utils/date_formatters.dart';
@@ -160,11 +161,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
           }
         }
         if (status != 'all' && status != st) continue;
+        final resolvedReportPhone = leaseForMonth != null
+            ? WhatsAppHelper.resolveTenantPhone(
+                p,
+                tenantId: leaseForMonth.tenantId,
+                lease: leaseForMonth,
+              )
+            : '';
         rows.add({
           'flatNumber': flatNumber,
           'buildingName': buildingName,
+          'tenantId': leaseForMonth?.tenantId,
           'tenantName': tenantName,
-          'tenantPhone': tenant?.phone ?? leaseForMonth?.tenantPhone,
+          'tenantPhone': resolvedReportPhone.isNotEmpty
+              ? resolvedReportPhone
+              : (tenant?.phone ?? leaseForMonth?.tenantPhone),
           'status': st,
           'monthlyRent': monthlyRent,
           'discount': discountThisMonth,
@@ -1334,6 +1345,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
             TextButton(
               onPressed: () {
                 Navigator.pop(dCtx);
+                _sendReceiptOnWhatsApp(r);
+              },
+              child: const Text('WhatsApp Receipt'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.pop(dCtx);
                 _shareReceipt(r);
               },
               child: const Text('Share Receipt'),
@@ -1423,6 +1441,27 @@ class _ReportsScreenState extends State<ReportsScreen> {
     setState(() => _sharingReceipt = true);
     try {
       await ReceiptService.shareReceiptImage(context, data: data);
+    } finally {
+      if (mounted) setState(() => _sharingReceipt = false);
+    }
+  }
+
+  Future<void> _sendReceiptOnWhatsApp(Map<String, dynamic> r) async {
+    if (_sharingReceipt) return;
+    final p = context.read<AppProvider>();
+    final leaseId = r['leaseId'] as int?;
+    final leasePayments = leaseId != null
+        ? p.getPaymentsByLease(leaseId)
+        : const <RentPayment>[];
+    final data = ReceiptData.fromReportRow(
+      r,
+      month: _month,
+      year: _year,
+      leasePayments: leasePayments,
+    );
+    setState(() => _sharingReceipt = true);
+    try {
+      await ReceiptService.sendReceiptViaWhatsApp(context, data: data);
     } finally {
       if (mounted) setState(() => _sharingReceipt = false);
     }

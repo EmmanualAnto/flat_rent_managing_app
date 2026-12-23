@@ -59,9 +59,10 @@ class _UsersScreenState extends State<UsersScreen> {
     } catch (e) {
       if (!mounted) return;
       final status = e.toString();
-      final message = status.contains('403')
+      final pgCode = e is PostgrestException ? (e.code ?? '') : '';
+      final message = (pgCode == '42501' || status.contains('403'))
           ? 'Admin access required for this page'
-          : status.contains('401')
+          : (pgCode == '28000' || status.contains('401'))
               ? 'Session expired — please sign in again'
               : 'Failed to load users — check your connection';
       setState(() {

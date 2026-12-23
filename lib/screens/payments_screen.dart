@@ -183,6 +183,28 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
     return list;
   }
 
+  Future<void> _sendReceiptOnWhatsApp(
+    BuildContext context,
+    RentPayment payment,
+    String flatNo,
+    String bldName,
+  ) async {
+    if (_sharingId != null) return;
+    final p = context.read<AppProvider>();
+    setState(() => _sharingId = payment.id ?? -1);
+    try {
+      final data = ReceiptData.fromPayment(
+        payment,
+        provider: p,
+        flatNumber: flatNo.isNotEmpty ? flatNo : null,
+        buildingName: bldName.isNotEmpty ? bldName : null,
+      );
+      await ReceiptService.sendReceiptViaWhatsApp(context, data: data);
+    } finally {
+      if (mounted) setState(() => _sharingId = null);
+    }
+  }
+
   Future<void> _shareReceipt(
     BuildContext context,
     RentPayment payment,
@@ -354,7 +376,28 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                 const SizedBox(height: 16),
                 LayoutBuilder(
                   builder: (_, constraints) {
-                    final shareBtn = ElevatedButton.icon(
+                    final whatsappBtn = ElevatedButton.icon(
+                      onPressed: () {
+                        Navigator.pop(sheetCtx);
+                        _sendReceiptOnWhatsApp(
+                          context,
+                          payment,
+                          meta.flatNo,
+                          meta.bldName,
+                        );
+                      },
+                      icon: const Icon(Icons.chat_outlined, size: 18),
+                      label: const Text(
+                        'Send on WhatsApp',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.success,
+                        foregroundColor: Colors.white,
+                      ),
+                    );
+                    final shareBtn = OutlinedButton.icon(
                       onPressed: () {
                         Navigator.pop(sheetCtx);
                         _shareReceipt(
@@ -371,10 +414,6 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                         'Share Receipt',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.primary,
-                        foregroundColor: Colors.white,
                       ),
                     );
                     final viewBtn = meta.tenantId == null
@@ -398,7 +437,14 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                             ),
                           );
                     if (viewBtn == null) {
-                      return SizedBox(width: double.infinity, child: shareBtn);
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          whatsappBtn,
+                          const SizedBox(height: 10),
+                          shareBtn,
+                        ],
+                      );
                     }
                     final stackThreshold =
                         MediaQuery.textScalerOf(context).scale(1) > 1.15
@@ -408,17 +454,26 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          whatsappBtn,
+                          const SizedBox(height: 10),
                           shareBtn,
                           const SizedBox(height: 10),
                           viewBtn,
                         ],
                       );
                     }
-                    return Row(
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Expanded(child: shareBtn),
-                        const SizedBox(width: 10),
-                        Expanded(child: viewBtn),
+                        whatsappBtn,
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(child: shareBtn),
+                            const SizedBox(width: 10),
+                            Expanded(child: viewBtn),
+                          ],
+                        ),
                       ],
                     );
                   },

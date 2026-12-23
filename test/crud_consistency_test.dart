@@ -278,7 +278,7 @@ void main() {
       );
       await tester.enterText(
         find.widgetWithText(TextFormField, 'Alternate Mobile (optional)'),
-        '9876500099',
+        '+91 9876500099',
       );
       await tester.enterText(
         find.widgetWithText(TextFormField, 'KSEB Consumer No (optional)'),

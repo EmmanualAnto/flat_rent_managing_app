@@ -857,6 +857,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
           _lease?.tenantName ??
           widget.tenantName ??
           'Tenant',
+      tenantId: recorded.tenantId ?? _lease?.tenantId,
       recipientPhone: WhatsAppHelper.resolveTenantPhone(
         p,
         tenantId: recorded.tenantId ?? _lease?.tenantId,

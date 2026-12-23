@@ -201,13 +201,16 @@ class _MoveInScreenState extends State<MoveInScreen> {
       ).showSnackBar(const SnackBar(content: Text('Name and Phone required')));
       return;
     }
-    final phoneNorm = WhatsAppHelper.normalizePhone(_phoneCtrl.text.trim());
+    final phoneNorm = WhatsAppHelper.normalizePhone(
+      _phoneCtrl.text.trim(),
+      requireCountryCode: true,
+    );
     if (!phoneNorm.isValid || phoneNorm.displayNumber == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             phoneNorm.errorMessage ??
-                'Enter a valid 10-digit Indian (+91) mobile number',
+                'Enter phone number with country code (e.g. +91 98765 43210)',
           ),
           backgroundColor: AppTheme.danger,
         ),
@@ -216,13 +219,16 @@ class _MoveInScreenState extends State<MoveInScreen> {
     }
     String normalizedPhone2 = '';
     if (_phone2Ctrl.text.trim().isNotEmpty) {
-      final phone2Norm = WhatsAppHelper.normalizePhone(_phone2Ctrl.text.trim());
+      final phone2Norm = WhatsAppHelper.normalizePhone(
+        _phone2Ctrl.text.trim(),
+        requireCountryCode: true,
+      );
       if (!phone2Norm.isValid || phone2Norm.displayNumber == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               phone2Norm.errorMessage ??
-                  'Enter a valid 10-digit Indian (+91) alternate mobile number',
+                  'Enter alternate phone number with country code',
             ),
             backgroundColor: AppTheme.danger,
           ),
@@ -654,8 +660,8 @@ class _MoveInScreenState extends State<MoveInScreen> {
                 textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(
                   labelText: 'Mobile Number *',
-                  hintText: '9876501234',
-                  prefixText: '+91 ',
+                  hintText: '+91 98765 43210',
+                  helperText: 'Enter phone number with country code',
                   prefixIcon: Icon(Icons.phone),
                 ),
                 keyboardType: TextInputType.phone,
@@ -666,8 +672,8 @@ class _MoveInScreenState extends State<MoveInScreen> {
                 textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(
                   labelText: 'Alternate Mobile (optional)',
-                  hintText: '9876501234',
-                  prefixText: '+91 ',
+                  hintText: '+91 98765 43210',
+                  helperText: 'Enter phone number with country code',
                   prefixIcon: Icon(Icons.phone_android),
                 ),
                 keyboardType: TextInputType.phone,

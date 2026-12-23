@@ -121,10 +121,10 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
     final t = widget.initialTenant;
     _nameCtrl = TextEditingController(text: t.name);
     _phoneCtrl = TextEditingController(
-      text: WhatsAppHelper.extractIndianLocal10(t.phone),
+      text: WhatsAppHelper.formatPhoneForInput(t.phone),
     );
     _phone2Ctrl = TextEditingController(
-      text: WhatsAppHelper.extractIndianLocal10(t.phone2),
+      text: WhatsAppHelper.formatPhoneForInput(t.phone2),
     );
     _ksebCtrl = TextEditingController(text: t.ksebNo);
     _addressCtrl = TextEditingController(text: t.address);
@@ -292,10 +292,13 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
       }
     }
 
-    final phoneNorm = WhatsAppHelper.normalizePhone(_phoneCtrl.text.trim());
+    final phoneNorm = WhatsAppHelper.normalizePhone(
+      _phoneCtrl.text.trim(),
+      requireCountryCode: true,
+    );
     final phone2Raw = _phone2Ctrl.text.trim();
     final phone2Norm = phone2Raw.isNotEmpty
-        ? WhatsAppHelper.normalizePhone(phone2Raw)
+        ? WhatsAppHelper.normalizePhone(phone2Raw, requireCountryCode: true)
         : null;
 
     setState(() => _saving = true);
@@ -419,12 +422,15 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                           textInputAction: TextInputAction.next,
                           decoration: const InputDecoration(
                             labelText: 'Primary Mobile *',
-                            hintText: '9876501234',
-                            prefixText: '+91 ',
+                            hintText: '+91 98765 43210',
+                            helperText: 'Enter phone number with country code',
                             prefixIcon: Icon(Icons.phone_outlined),
                           ),
                           validator: (v) {
-                            final norm = WhatsAppHelper.normalizePhone(v);
+                            final norm = WhatsAppHelper.normalizePhone(
+                              v,
+                              requireCountryCode: true,
+                            );
                             return norm.isValid ? null : norm.errorMessage;
                           },
                         ),
@@ -435,13 +441,16 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                           textInputAction: TextInputAction.next,
                           decoration: const InputDecoration(
                             labelText: 'Alternate Mobile (optional)',
-                            hintText: '9876501234',
-                            prefixText: '+91 ',
+                            hintText: '+91 98765 43210',
+                            helperText: 'Enter phone number with country code',
                             prefixIcon: Icon(Icons.phone_android_outlined),
                           ),
                           validator: (v) {
                             if (v == null || v.trim().isEmpty) return null;
-                            final norm = WhatsAppHelper.normalizePhone(v);
+                            final norm = WhatsAppHelper.normalizePhone(
+                              v,
+                              requireCountryCode: true,
+                            );
                             return norm.isValid ? null : norm.errorMessage;
                           },
                         ),

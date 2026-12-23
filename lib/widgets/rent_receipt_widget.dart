@@ -42,6 +42,7 @@ class ReceiptData {
   final double amountPaid;
   final double balance;
   final String status;
+  final int? tenantId;
   final String? recipientPhone;
   final double appliedCredit;
   final double? advanceCreated;
@@ -63,6 +64,7 @@ class ReceiptData {
     required this.amountPaid,
     required this.balance,
     required this.status,
+    this.tenantId,
     this.recipientPhone,
     this.appliedCredit=0, this.advanceCreated,
     this.allocations = const [],
@@ -144,9 +146,11 @@ class ReceiptData {
         resolvedLease?.tenantName ??
         'Tenant';
 
+    final resolvedTenantId =
+        payment.tenantId ?? resolvedLease?.tenantId ?? resolvedTenant?.id;
     final resolvedPhone = WhatsAppHelper.resolveTenantPhone(
       provider,
-      tenantId: payment.tenantId ?? resolvedLease?.tenantId,
+      tenantId: resolvedTenantId,
       lease: resolvedLease,
       fallbackPhone: resolvedTenant?.phone,
     );
@@ -170,6 +174,7 @@ class ReceiptData {
       balance: payment.balance,
       advanceCreated: payment.advance,
       status: payment.advanceOnly ? "Advance" : statusLabelFromCode(payment.status, settled: payment.settled),
+      tenantId: resolvedTenantId,
       recipientPhone: resolvedPhone.isNotEmpty ? resolvedPhone : null,
     );
   }
@@ -190,6 +195,7 @@ class ReceiptData {
     String? buildingName,
     required String flatNumber,
     required String tenantName,
+    int? tenantId,
     String? recipientPhone,
   }) {
     final first = payments.isNotEmpty ? payments.first : null;
@@ -233,6 +239,7 @@ class ReceiptData {
       amountPaid: amountPaid,
       balance: balance,
       status: statusLabelFromCode(status),
+      tenantId: tenantId,
       recipientPhone: recipientPhone,
       allocations: allocations,
     );
@@ -287,6 +294,7 @@ class ReceiptData {
         rawStatus,
         settled: latestForMonth?.settled ?? false,
       ),
+      tenantId: row['tenantId'] as int?,
       recipientPhone: row['tenantPhone']?.toString(),
     );
   }

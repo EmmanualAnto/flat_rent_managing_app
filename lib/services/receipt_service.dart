@@ -5,12 +5,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:whatsapp_share_plus/whatsapp_share_plus.dart';
 
+import '../providers/app_provider.dart';
 import '../theme.dart';
+import '../widgets/edit_tenant_dialog.dart';
 import '../widgets/loading_button.dart';
 import '../widgets/rent_receipt_widget.dart';
+import 'web_download.dart';
 import 'whatsapp_helper.dart';
 
 typedef ReceiptShareCallback = Future<void> Function(
@@ -25,6 +29,13 @@ typedef WhatsAppImageShareCallback = Future<bool> Function({
   required String phone,
   required String text,
 });
+
+typedef ReceiptWebDownloadCallback = Future<bool> Function(
+  Uint8List bytes,
+  String fileName,
+);
+
+typedef WhatsAppChatLauncherCallback = Future<bool> Function(Uri uri);
 
 /// Unified service for rendering, capturing, saving, and sharing image-based
 /// rent payment receipts across the entire application.
@@ -41,6 +52,15 @@ class ReceiptService {
 
   @visibleForTesting
   static WhatsAppImageShareCallback? whatsappImageShareOverride;
+
+  @visibleForTesting
+  static ReceiptWebDownloadCallback? webDownloadOverride;
+
+  @visibleForTesting
+  static WhatsAppChatLauncherCallback? whatsappChatLauncherOverride;
+
+  @visibleForTesting
+  static bool? forceWebWorkflowForTesting;
 
   @visibleForTesting
   static Future<Directory> Function()? tempDirOverride;
@@ -140,9 +160,239 @@ class ReceiptService {
     }
   }
 
-  /// Generates a high-resolution PNG receipt and opens native image sharing
-  /// (or browser share/download on web). Never falls back to plain-text
-  /// financial breakdowns.
+  static Future<bool> _downloadOrSaveBytes(
+    Uint8List bytes,
+    String fileName, {
+    required bool useWebDownload,
+  }) async {
+    if (useWebDownload) {
+      if (webDownloadOverride != null) {
+        return webDownloadOverride!(bytes, fileName);
+      }
+      final ok = await triggerWebFileDownload(bytes, fileName);
+      if (ok) return true;
+      // Fallback on web only if direct anchor download failed.
+      final shareFn = shareFilesOverride ??
+          (List<XFile> files, {String? subject}) =>
+              SharePlus.instance.share(ShareParams(files: files, subject: subject));
+      await shareFn([
+        XFile.fromData(bytes, mimeType: 'image/png', name: fileName),
+      ], subject: 'Rent Receipt');
+      return true;
+    }
+
+    Directory? targetDir;
+    try {
+      targetDir = await (tempDirOverride != null
+          ? tempDirOverride!()
+          : getDownloadsDirectory());
+    } catch (_) {}
+    targetDir ??= await getApplicationDocumentsDirectory();
+
+    final file = File('${targetDir.path}/$fileName');
+    await file.writeAsBytes(bytes, flush: true);
+    return true;
+  }
+
+  /// Directly targets the tenant's WhatsApp conversation for sending the PNG
+  /// receipt image:
+  /// - Validates the tenant's phone using the same international E.164 rules
+  ///   as WhatsApp Notify; shows a clear error (never a generic contact picker)
+  ///   when missing/invalid.
+  /// - On Android, uses `whatsapp_share_plus` with `phone` (`jid` extra) to
+  ///   attach the PNG directly to the tenant's WhatsApp chat.
+  /// - On Web/PWA (and iOS/Desktop, where OS/browser APIs prohibit direct
+  ///   image attachment to a named WhatsApp chat), downloads/saves the PNG
+  ///   receipt locally and opens the tenant's exact `https://wa.me/<e164>`
+  ///   chat with clear guidance to attach the downloaded image (handling
+  ///   browser popup blockers with a direct tap-to-open dialog).
+  static Future<bool> sendReceiptViaWhatsApp(
+    BuildContext context, {
+    required ReceiptData data,
+    GlobalKey? boundaryKey,
+  }) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final phoneNorm = WhatsAppHelper.normalizePhone(data.recipientPhone);
+    if (!phoneNorm.isValid ||
+        phoneNorm.e164Digits == null ||
+        phoneNorm.displayNumber == null) {
+      if (context.mounted) {
+        AppProvider? provider;
+        try {
+          provider = context.read<AppProvider>();
+        } catch (_) {}
+        final tenant = (data.tenantId != null && provider != null)
+            ? provider.getTenant(data.tenantId!)
+            : null;
+        await showDialog<void>(
+          context: context,
+          builder: (dCtx) => AlertDialog(
+            title: const Text('WhatsApp Number Required'),
+            content: Text(
+              phoneNorm.errorMessage ??
+                  'No valid international WhatsApp number is saved for ${data.tenantName}.',
+            ),
+            actions: [
+              if (tenant != null)
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(dCtx);
+                    showEditTenantDialog(context, tenant);
+                  },
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                  label: const Text('Update Contact Details'),
+                ),
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx),
+                child: const Text('Close'),
+              ),
+            ],
+          ),
+        );
+      } else {
+        messenger?.showSnackBar(
+          SnackBar(
+            content: Text(
+              phoneNorm.errorMessage ??
+                  'No valid WhatsApp phone number is saved for ${data.tenantName}.',
+            ),
+            backgroundColor: AppTheme.danger,
+          ),
+        );
+      }
+      return false;
+    }
+
+    try {
+      final bytes = await captureReceiptPng(
+        context,
+        data,
+        boundaryKey: boundaryKey,
+      );
+      final fileName = buildFileName(data);
+      final shareLabel =
+          'Rent Receipt for ${data.tenantName} — ${data.periodLabel}';
+      final useWebWorkflow = forceWebWorkflowForTesting ?? kIsWeb;
+
+      // Native Android supports direct image attachment + `jid` recipient hint
+      // via `whatsapp_share_plus` (verified in ShareIntentBuilder.kt).
+      final canTryAndroidDirect =
+          !useWebWorkflow &&
+          (whatsappImageShareOverride != null || Platform.isAndroid);
+
+      if (canTryAndroidDirect) {
+        final dir = await (tempDirOverride ?? getTemporaryDirectory)();
+        final file = File(
+          '${dir.path}/${DateTime.now().millisecondsSinceEpoch}_$fileName',
+        );
+        await file.writeAsBytes(bytes, flush: true);
+
+        var sentDirectly = false;
+        try {
+          if (whatsappImageShareOverride != null) {
+            sentDirectly = await whatsappImageShareOverride!(
+              imagePath: file.path,
+              phone: phoneNorm.e164Digits!,
+              text: shareLabel,
+            );
+          } else {
+            final res = await WhatsAppShare.share(
+              files: [ShareFile.fromPath(file.path)],
+              phone: phoneNorm.e164Digits!,
+              text: shareLabel,
+            );
+            sentDirectly = res.isSuccess;
+          }
+        } catch (_) {
+          sentDirectly = false;
+        }
+        if (sentDirectly) return true;
+        // Do NOT silently fall back to a generic contact picker; fall through
+        // to the direct-chat + downloaded-receipt guidance workflow below.
+      }
+
+      // Web/PWA, iOS, Desktop, or Android when direct intent failed:
+      // 1. Download/save the PNG receipt locally (no public upload, no text replacement).
+      await _downloadOrSaveBytes(bytes, fileName, useWebDownload: useWebWorkflow);
+
+      // 2. Open the exact tenant's WhatsApp chat via official wa.me link.
+      final opened = await WhatsAppHelper.openWhatsAppChat(
+        phone: phoneNorm.displayNumber!,
+        preferWebLink: useWebWorkflow,
+        launcher: whatsappChatLauncherOverride,
+      );
+
+      if (opened) {
+        messenger?.showSnackBar(
+          SnackBar(
+            content: Text(
+              'Receipt downloaded ($fileName). Attach it in ${data.tenantName}\'s WhatsApp chat.',
+            ),
+            backgroundColor: AppTheme.success,
+            duration: const Duration(seconds: 5),
+          ),
+        );
+        return true;
+      }
+
+      // Popup blocker or launch failure: give the owner a direct button (user
+      // gesture bypasses browser popup blockers) and clear attachment guidance.
+      if (context.mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (dCtx) => AlertDialog(
+            title: const Text('Open Tenant WhatsApp Chat'),
+            content: Text(
+              'Receipt image downloaded as "$fileName".\n\n'
+              'Your browser or device prevented opening WhatsApp automatically. '
+              'Tap "Open WhatsApp Chat" below to open ${data.tenantName} '
+              '(${phoneNorm.displayNumber}), then attach the downloaded receipt image.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dCtx),
+                child: const Text('Close'),
+              ),
+              FilledButton.icon(
+                onPressed: () async {
+                  Navigator.pop(dCtx);
+                  final retryOk = await WhatsAppHelper.openWhatsAppChat(
+                    phone: phoneNorm.displayNumber!,
+                    preferWebLink: useWebWorkflow,
+                    launcher: whatsappChatLauncherOverride,
+                  );
+                  if (!retryOk) {
+                    messenger?.showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Could not open WhatsApp. Ensure WhatsApp is installed or popups are allowed.',
+                        ),
+                        backgroundColor: AppTheme.danger,
+                      ),
+                    );
+                  }
+                },
+                icon: const Icon(Icons.chat_outlined, size: 18),
+                label: const Text('Open WhatsApp Chat'),
+              ),
+            ],
+          ),
+        );
+      }
+      return false;
+    } catch (_) {
+      messenger?.showSnackBar(
+        const SnackBar(
+          content: Text('Could not prepare receipt for WhatsApp — please try again'),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+      return false;
+    }
+  }
+
+  /// Generates a high-resolution PNG receipt and opens native/browser generic
+  /// image sharing. Kept separate from direct WhatsApp targeting.
   static Future<bool> shareReceiptImage(
     BuildContext context, {
     required ReceiptData data,
@@ -182,9 +432,7 @@ class ReceiptService {
         final canTargetWhatsApp =
             phoneNorm.isValid &&
             phoneNorm.e164Digits != null &&
-            (whatsappImageShareOverride != null ||
-                Platform.isAndroid ||
-                Platform.isIOS);
+            (whatsappImageShareOverride != null || Platform.isAndroid);
 
         var sharedDirectly = false;
         if (canTargetWhatsApp) {
@@ -227,7 +475,7 @@ class ReceiptService {
   }
 
   /// Generates a high-resolution PNG receipt and saves it locally (or triggers
-  /// browser download on web).
+  /// direct browser download on web).
   static Future<bool> saveReceiptImage(
     BuildContext context, {
     required ReceiptData data,
@@ -241,38 +489,16 @@ class ReceiptService {
         boundaryKey: boundaryKey,
       );
       final fileName = buildFileName(data);
+      final useWebDownload = forceWebWorkflowForTesting ?? kIsWeb;
 
-      if (kIsWeb) {
-        final shareFn = shareFilesOverride ??
-            (List<XFile> files, {String? subject}) =>
-                SharePlus.instance.share(ShareParams(files:files,subject:subject));
-        await shareFn([
-          XFile.fromData(
-            bytes,
-            mimeType: 'image/png',
-            name: fileName,
-          ),
-        ], subject: 'Rent Receipt');
-        messenger?.showSnackBar(
-          const SnackBar(
-            content: Text('Receipt image downloaded'),
-            backgroundColor: AppTheme.success,
-          ),
-        );
-        return true;
-      }
-
-      Directory? targetDir;
-      try {
-        targetDir = await getDownloadsDirectory();
-      } catch (_) {}
-      targetDir ??= await getApplicationDocumentsDirectory();
-
-      final file = File('${targetDir.path}/$fileName');
-      await file.writeAsBytes(bytes, flush: true);
+      await _downloadOrSaveBytes(bytes, fileName, useWebDownload: useWebDownload);
       messenger?.showSnackBar(
         SnackBar(
-          content: Text('Receipt saved as $fileName'),
+          content: Text(
+            useWebDownload
+                ? 'Receipt image downloaded'
+                : 'Receipt saved as $fileName',
+          ),
           backgroundColor: AppTheme.success,
         ),
       );
@@ -296,6 +522,7 @@ class ReceiptService {
     bool isOnline = true,
   }) {
     final receiptKey = GlobalKey();
+    bool sendingWhatsApp = false;
     bool sharingReceipt = false;
     bool savingReceipt = false;
 
@@ -304,7 +531,7 @@ class ReceiptService {
       barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) {
-          final busy = sharingReceipt || savingReceipt;
+          final busy = sendingWhatsApp || sharingReceipt || savingReceipt;
           return Dialog(
             backgroundColor: AppTheme.cardBg,
             surfaceTintColor: Colors.transparent,
@@ -383,6 +610,31 @@ class ReceiptService {
                     const SizedBox(height: 14),
                     LayoutBuilder(
                       builder: (_, constraints) {
+                        final whatsappButton = LoadingButton(
+                          label: 'Send on WhatsApp',
+                          loadingLabel: 'Opening WhatsApp...',
+                          icon: Icons.chat_outlined,
+                          backgroundColor: AppTheme.success,
+                          expanded: true,
+                          height: 46,
+                          busy: sendingWhatsApp,
+                          enabled: !busy,
+                          onPressed: () async {
+                            setDlg(() => sendingWhatsApp = true);
+                            try {
+                              await sendReceiptViaWhatsApp(
+                                ctx,
+                                data: data,
+                                boundaryKey: receiptKey,
+                              );
+                            } finally {
+                              if (ctx.mounted) {
+                                setDlg(() => sendingWhatsApp = false);
+                              }
+                            }
+                          },
+                        );
+
                         final shareButton = LoadingButton(
                           label: 'Share Receipt',
                           loadingLabel: 'Sharing...',
@@ -466,6 +718,8 @@ class ReceiptService {
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
+                              whatsappButton,
+                              const SizedBox(height: 8),
                               shareButton,
                               const SizedBox(height: 8),
                               saveButton,
@@ -478,6 +732,8 @@ class ReceiptService {
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            whatsappButton,
+                            const SizedBox(height: 8),
                             Row(
                               children: [
                                 Expanded(child: saveButton),

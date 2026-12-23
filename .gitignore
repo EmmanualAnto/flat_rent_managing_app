@@ -69,3 +69,6 @@ node_modules/
 
 # Generated test and analysis reports
 *-results.txt
+
+# Local Flutter SDK cache if vercel_build.sh is run locally
+.flutter-sdk/

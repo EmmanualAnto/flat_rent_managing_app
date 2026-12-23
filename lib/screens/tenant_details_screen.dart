@@ -876,6 +876,34 @@ class _PaymentHistoryState extends State<_PaymentHistory> {
   bool _showAll = false;
   int? _sharingId;
 
+  Future<void> _sendReceiptOnWhatsApp(BuildContext ctx, RentPayment pmt) async {
+    if (_sharingId != null) return;
+    final p = context.read<AppProvider>();
+    final lease = p.getLease(pmt.leaseId) ??
+        widget.leases.firstWhere(
+          (l) => l.id == pmt.leaseId,
+          orElse: () => Lease(tenantId: 0, flatId: 0, leaseStart: '', leaseEnd: ''),
+        );
+    final flat = p.getFlat(lease.flatId);
+    final bld = flat != null ? p.getBuilding(flat.buildingId) : null;
+    final flatNo = pmt.flatNumber ?? lease.flatNumber ?? flat?.flatNumber;
+    final bldName = pmt.buildingName ?? lease.buildingName ?? bld?.buildingName;
+
+    setState(() => _sharingId = pmt.id ?? -1);
+    try {
+      final data = ReceiptData.fromPayment(
+        pmt,
+        provider: p,
+        lease: lease.id != null ? lease : null,
+        flatNumber: flatNo,
+        buildingName: bldName,
+      );
+      await ReceiptService.sendReceiptViaWhatsApp(ctx, data: data);
+    } finally {
+      if (mounted) setState(() => _sharingId = null);
+    }
+  }
+
   Future<void> _shareReceiptImage(BuildContext ctx, RentPayment pmt) async {
     if (_sharingId != null) return;
     final p = context.read<AppProvider>();
@@ -985,6 +1013,17 @@ class _PaymentHistoryState extends State<_PaymentHistory> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: 'Send receipt on WhatsApp',
+                      icon: const Icon(
+                        Icons.chat_outlined,
+                        size: 20,
+                        color: AppTheme.success,
+                      ),
+                      onPressed: _sharingId != null
+                          ? null
+                          : () => _sendReceiptOnWhatsApp(context, pmt),
+                    ),
                     IconButton(
                       tooltip: 'Share receipt',
                       icon: _sharingId == (pmt.id ?? -1)

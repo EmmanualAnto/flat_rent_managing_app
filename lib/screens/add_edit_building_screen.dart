@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
+import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../widgets/app_header_bar.dart';
 import '../widgets/loading_button.dart';
@@ -33,8 +34,10 @@ class _AddEditBuildingScreenState extends State<AddEditBuildingScreen> {
       _addrCtrl.text = widget.building!.address;
       _areaCtrl.text = widget.building!.area;
       _caretakerNameCtrl.text = widget.building!.caretakerName;
-      _caretakerPhoneCtrl.text = widget.building!.caretakerPhone;
-      _securityPhoneCtrl.text = widget.building!.securityPhone;
+      _caretakerPhoneCtrl.text =
+          WhatsAppHelper.formatPhoneForInput(widget.building!.caretakerPhone);
+      _securityPhoneCtrl.text =
+          WhatsAppHelper.formatPhoneForInput(widget.building!.securityPhone);
     }
   }
 
@@ -52,14 +55,26 @@ class _AddEditBuildingScreenState extends State<AddEditBuildingScreen> {
   Future<void> _save() async {
     if (!_form.currentState!.validate()) return;
     final p = context.read<AppProvider>();
+    final caretakerRaw = _caretakerPhoneCtrl.text.trim();
+    final caretakerPhone = caretakerRaw.isEmpty
+        ? ''
+        : (WhatsAppHelper.normalizePhone(caretakerRaw, requireCountryCode: true)
+                .displayNumber ??
+            caretakerRaw);
+    final securityRaw = _securityPhoneCtrl.text.trim();
+    final securityPhone = securityRaw.isEmpty
+        ? ''
+        : (WhatsAppHelper.normalizePhone(securityRaw, requireCountryCode: true)
+                .displayNumber ??
+            securityRaw);
     final b = Building(
       id: widget.building?.id,
       buildingName: _nameCtrl.text.trim(),
       address: _addrCtrl.text.trim(),
       area: _areaCtrl.text.trim(),
       caretakerName: _caretakerNameCtrl.text.trim(),
-      caretakerPhone: _caretakerPhoneCtrl.text.trim(),
-      securityPhone: _securityPhoneCtrl.text.trim(),
+      caretakerPhone: caretakerPhone,
+      securityPhone: securityPhone,
       createdAt: widget.building?.createdAt,
     );
     final messenger = ScaffoldMessenger.of(context);
@@ -203,12 +218,23 @@ class _AddEditBuildingScreenState extends State<AddEditBuildingScreen> {
       textInputAction: isLast ? TextInputAction.done : TextInputAction.next,
       decoration: InputDecoration(
         labelText: '$label${required ? ' *' : ''}',
+        hintText: phone ? '+91 98765 43210' : null,
+        helperText: phone ? 'Enter phone number with country code' : null,
         prefixIcon: Icon(icon),
       ),
       keyboardType: phone ? TextInputType.phone : TextInputType.text,
       validator: required
           ? (v) => v == null || v.trim().isEmpty ? 'Enter building name' : null
-          : null,
+          : phone
+              ? (v) {
+                  if (v == null || v.trim().isEmpty) return null;
+                  final norm = WhatsAppHelper.normalizePhone(
+                    v,
+                    requireCountryCode: true,
+                  );
+                  return norm.isValid ? null : norm.errorMessage;
+                }
+              : null,
     );
   }
 }
