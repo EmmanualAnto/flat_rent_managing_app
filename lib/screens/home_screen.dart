@@ -6,8 +6,8 @@ import '../responsive.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
-import '../widgets/account_menu_button.dart';
 import '../widgets/app_fab.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/brand_logo.dart';
 import '../widgets/rent_collection_progress.dart';
@@ -28,73 +28,80 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<AppProvider>();
+    final isWide = R.isWide(context);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const FittedBox(fit:BoxFit.scaleDown,child:Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            BrandLogo(
-              variant: BrandLogoVariant.symbolLight,
-              width: 26,
-              height: 26,
-            ),
-            SizedBox(width: 8),
-            Text('Home'),
-          ],
-        )),
-        actions: [
-          Tooltip(
-            message: p.isOnline ? 'Connected' : 'Offline mode',
-            child: Container(
-              margin: const EdgeInsets.symmetric(vertical: 11),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: (p.isOnline ? AppTheme.success : AppTheme.warning)
-                    .withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(99),
-                border: Border.all(
-                  color: (p.isOnline ? AppTheme.success : AppTheme.warning)
-                      .withValues(alpha: 0.28),
-                ),
-              ),
-              child: Row(
+      appBar: AppHeaderBar(
+        title: isWide ? 'Home' : null,
+        titleWidget: isWide
+            ? null
+            : const Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: p.isOnline ? AppTheme.success : AppTheme.warning,
-                      shape: BoxShape.circle,
-                    ),
+                  BrandLogo(
+                    variant: BrandLogoVariant.symbolLight,
+                    width: 24,
+                    height: 24,
                   ),
-                  const SizedBox(width: 6),
-                  Text(
-                    p.isOnline ? 'Online' : 'Offline',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: p.isOnline ? AppTheme.success : AppTheme.warning,
+                  SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'Home',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
               ),
+        showAccount: true,
+        actions: [
+          Center(
+            child: Tooltip(
+              message: p.isOnline ? 'Connected' : 'Offline mode',
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: (p.isOnline ? AppTheme.success : AppTheme.warning)
+                      .withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(
+                    color: (p.isOnline ? AppTheme.success : AppTheme.warning)
+                        .withValues(alpha: 0.25),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6.5,
+                      height: 6.5,
+                      decoration: BoxDecoration(
+                        color: p.isOnline ? AppTheme.success : AppTheme.warning,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      p.isOnline ? 'Online' : 'Offline',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.isOnline ? AppTheme.success : AppTheme.warning,
+                        height: 1.1,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-          const SizedBox(width: 2),
-          const AccountMenuButton(),
-          const SizedBox(width: 6),
         ],
       ),
       body: p.loading && p.buildings.isEmpty
           ? const HomeDashboardSkeleton()
           : p.error != null && p.buildings.isEmpty
-              ? ScreenErrorState(
-                  message: p.error!,
-                  onRetry: () => p.loadAll(),
-                )
-              : RefreshIndicator(
+          ? ScreenErrorState(message: p.error!, onRetry: () => p.loadAll())
+          : RefreshIndicator(
               onRefresh: () => p.loadAll(),
               child: R.constrain(
                 context,
@@ -112,26 +119,37 @@ class _HomeScreenState extends State<HomeScreen> {
                     if (p.buildings.isEmpty)
                       _buildEmptyState()
                     else
-                      ...p.buildings.map((b) => _buildingSection(context, p, b)),
+                      ...p.buildings.map(
+                        (b) => _buildingSection(context, p, b),
+                      ),
                     if (p.error != null) ...[
                       const SizedBox(height: 6),
                       Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: AppTheme.warning.withValues(alpha: 0.09),
-                          borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.radiusMd,
+                          ),
                           border: Border.all(
                             color: AppTheme.warning.withValues(alpha: 0.3),
                           ),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.info_outline, color: AppTheme.warning, size: 20),
+                            const Icon(
+                              Icons.info_outline,
+                              color: AppTheme.warning,
+                              size: 20,
+                            ),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
                                 p.error!,
-                                style: const TextStyle(color: AppTheme.textPrimary, fontSize: 13),
+                                style: const TextStyle(
+                                  color: AppTheme.textPrimary,
+                                  fontSize: 13,
+                                ),
                               ),
                             ),
                           ],
@@ -195,15 +213,21 @@ class _HomeScreenState extends State<HomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
                     decoration: BoxDecoration(
                       color: hasPending
                           ? AppTheme.danger.withValues(alpha: 0.28)
                           : AppTheme.success.withValues(alpha: 0.28),
                       borderRadius: BorderRadius.circular(99),
                       border: Border.all(
-                        color: (hasPending ? const Color(0xFFFDA4AF) : const Color(0xFF6EE7B7))
-                            .withValues(alpha: 0.45),
+                        color:
+                            (hasPending
+                                    ? const Color(0xFFFDA4AF)
+                                    : const Color(0xFF6EE7B7))
+                                .withValues(alpha: 0.45),
                       ),
                     ),
                     child: Row(
@@ -324,12 +348,20 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildingSection(BuildContext context, AppProvider p, Building building) {
+  Widget _buildingSection(
+    BuildContext context,
+    AppProvider p,
+    Building building,
+  ) {
     final flats = p.flats.where((f) => f.buildingId == building.id).toList();
     final occupied = flats.where((f) => f.status == 'occupied').length;
-    final pendingUnits =
-        flats.where((f) => _leaseDuesForFlat(p, f).pendingRent > 0).length;
-    final subtitle = [building.address, building.area].where((e) => e.isNotEmpty).join(' · ');
+    final pendingUnits = flats
+        .where((f) => _leaseDuesForFlat(p, f).pendingRent > 0)
+        .length;
+    final subtitle = [
+      building.address,
+      building.area,
+    ].where((e) => e.isNotEmpty).join(' · ');
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -399,7 +431,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                   _occupancyBadge(occupied, flats.length),
                   const SizedBox(width: 2),
-                  const Icon(Icons.chevron_right, color: AppTheme.textSecondary, size: 20),
+                  const Icon(
+                    Icons.chevron_right,
+                    color: AppTheme.textSecondary,
+                    size: 20,
+                  ),
                 ],
               ),
             ),
@@ -543,72 +579,76 @@ class _HomeScreenState extends State<HomeScreen> {
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-            border: Border.all(
-              color: borderColor,
-              width: hasPending ? 1.5 : 1,
-            ),
+            border: Border.all(color: borderColor, width: hasPending ? 1.5 : 1),
           ),
           child: Stack(
             alignment: Alignment.center,
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                child: FittedBox(fit:BoxFit.scaleDown, child:Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        flat.flatNumber,
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w800,
-                          color: numberColor,
-                          letterSpacing: -0.3,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      statusLabel,
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        height: 1.15,
-                        fontWeight: FontWeight.w700,
-                        color: hasPending || hasAdvance
-                            ? statusColor
-                            : (isOccupied ? AppTheme.primaryMid : statusColor),
-                      ),
-                    ),
-                    if (amountText != null) ...[
-                      const SizedBox(height: 2),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       FittedBox(
                         fit: BoxFit.scaleDown,
                         child: Text(
-                          amountText,
+                          flat.flatNumber,
                           maxLines: 1,
-                          style: AppTheme.moneyStyle(
-                            fontSize: 11.5,
+                          style: TextStyle(
+                            fontSize: 15.5,
                             fontWeight: FontWeight.w800,
-                            color: statusColor,
+                            color: numberColor,
+                            letterSpacing: -0.3,
                           ),
                         ),
                       ),
+                      const SizedBox(height: 2),
+                      Text(
+                        statusLabel,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          height: 1.15,
+                          fontWeight: FontWeight.w700,
+                          color: hasPending || hasAdvance
+                              ? statusColor
+                              : (isOccupied
+                                    ? AppTheme.primaryMid
+                                    : statusColor),
+                        ),
+                      ),
+                      if (amountText != null) ...[
+                        const SizedBox(height: 2),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            amountText,
+                            maxLines: 1,
+                            style: AppTheme.moneyStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: statusColor,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
-                )),
+                  ),
+                ),
               ),
               if (hasPending)
                 Positioned(
                   top: 6,
                   right: 6,
                   child: Container(
-                    key: flat.id != null ? ValueKey('flat_pending_dot_${flat.id}') : null,
+                    key: flat.id != null
+                        ? ValueKey('flat_pending_dot_${flat.id}')
+                        : null,
                     width: 10,
                     height: 10,
                     decoration: BoxDecoration(
@@ -658,9 +698,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _showFlatBottomSheet(BuildContext context, AppProvider p, Flat flat) {
     final isOccupied = flat.status == 'occupied';
-    final activeLease =
-        (isOccupied && flat.id != null) ? p.getActiveLeaseByFlat(flat.id!) : null;
-    final tenant = activeLease != null ? p.getTenant(activeLease.tenantId) : null;
+    final activeLease = (isOccupied && flat.id != null)
+        ? p.getActiveLeaseByFlat(flat.id!)
+        : null;
+    final tenant = activeLease != null
+        ? p.getTenant(activeLease.tenantId)
+        : null;
     final building = p.getBuilding(flat.buildingId);
     final buildingName = building?.buildingName ?? flat.buildingName ?? '';
 
@@ -684,263 +727,275 @@ class _HomeScreenState extends State<HomeScreen> {
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
         children: [
           if (scrollCtrl != null) AppTheme.sheetHandle(),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: statusColor.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(AppTheme.radiusLg),
-                  border: Border.all(color: statusColor.withValues(alpha: 0.2)),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: statusColor.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(AppTheme.radiusLg),
+              border: Border.all(color: statusColor.withValues(alpha: 0.2)),
+            ),
+            child: Row(
+              children: [
+                AppTheme.iconBadge(
+                  isOccupied ? Icons.person : Icons.home,
+                  color: Colors.white,
+                  background: statusColor,
+                  size: 46,
+                  iconSize: 22,
+                  radius: 14,
                 ),
-                child: Row(
-                  children: [
-                    AppTheme.iconBadge(
-                      isOccupied ? Icons.person : Icons.home,
-                      color: Colors.white,
-                      background: statusColor,
-                      size: 46,
-                      iconSize: 22,
-                      radius: 14,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Flat ${flat.flatNumber}',
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
-                              color: AppTheme.textPrimary,
-                              letterSpacing: -0.3,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            isOccupied
-                                ? '${tenant?.name ?? activeLease?.tenantName ?? 'Occupied'}${buildingName.isNotEmpty ? ' · $buildingName' : ''}'
-                                : '${buildingName.isNotEmpty ? '$buildingName · ' : ''}Available to rent',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: isOccupied ? AppTheme.textSecondary : AppTheme.vacant,
-                              fontWeight: isOccupied ? FontWeight.w500 : FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    AppTheme.statusChip(
-                      isOccupied ? 'Occupied' : 'Vacant',
-                      isOccupied ? AppTheme.occupied : AppTheme.vacant,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: AppTheme.insetDecoration(radius: AppTheme.radiusMd),
-                child: Column(
-                  children: [
-                    if (buildingName.isNotEmpty) ...[
-                      _bottomSheetRow('Building', buildingName),
-                      const Divider(),
-                    ],
-                    _bottomSheetRow('Flat Number', flat.flatNumber),
-                    if (flat.floor.isNotEmpty) ...[
-                      const Divider(),
-                      _bottomSheetRow('Floor', flat.floor),
-                    ],
-                    const Divider(),
-                    if (isOccupied && tenant != null) ...[
-                      _bottomSheetRow('Tenant', tenant.name),
-                      const Divider(),
-                      _bottomSheetRow(
-                        'Phone',
-                        tenant.phone,
-                        onTap: () => WhatsAppHelper.callPhone(phone: tenant.phone),
-                        valueColor: AppTheme.primary,
-                      ),
-                      if (tenant.phone2.isNotEmpty) ...[
-                        const Divider(),
-                        _bottomSheetRow(
-                          'Alternate Phone',
-                          tenant.phone2,
-                          onTap: () => WhatsAppHelper.callPhone(phone: tenant.phone2),
-                          valueColor: AppTheme.primary,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Flat ${flat.flatNumber}',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.textPrimary,
+                          letterSpacing: -0.3,
                         ),
-                      ],
-                      const Divider(),
-                    ],
-                    if(activeLease!=null) _bottomSheetRow(
-                      'Monthly Rent',
-                      '₹${p.rentFor(activeLease).toStringAsFixed(0)}',
-                      isMoney: true,
-                    ),
-                    if (isOccupied && activeLease != null) ...[
-                      const Divider(),
-                      _bottomSheetRow(
-                        'Lease Period',
-                        '${DateFormatters.formatDate(activeLease.leaseStart)} → ${DateFormatters.formatDate(activeLease.leaseEnd)}',
                       ),
-                      if (activeLease.securityDeposit > 0) ...[
-                        const Divider(),
-                        _bottomSheetRow(
-                          'Security Deposit',
-                          '₹${activeLease.securityDeposit.toStringAsFixed(0)}',
-                          isMoney: true,
-                        ),
-                      ],
-                      if (activeLease.advanceMonths > 0) ...[
-                        const Divider(),
-                        _bottomSheetRow(
-                          'Advance Months',
-                          '${activeLease.advanceMonths} mo',
-                        ),
-                      ],
-                      const Divider(),
-                      _bottomSheetRow(
-                        'Pending Rent',
-                        '₹${pendingRent.toStringAsFixed(0)}',
-                        isMoney: true,
-                        valueColor:
-                            pendingRent > 0 ? AppTheme.danger : AppTheme.success,
-                      ),
-                      const Divider(),
-                      _bottomSheetRow(
-                        'Advance Credit',
-                        '₹${advanceAmount.toStringAsFixed(0)}',
-                        isMoney: true,
-                        valueColor:
-                            advanceAmount > 0 ? AppTheme.info : AppTheme.textSecondary,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              if (isOccupied && activeLease != null && activeLease.id != null) ...[
-                const SizedBox(height: 16),
-                LayoutBuilder(
-                  builder: (_, constraints) {
-                    final collectBtn = ElevatedButton.icon(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => CollectRentScreen(
-                              leaseId: activeLease.id,
-                              tenantName: tenant?.name,
-                              flatNo: flat.flatNumber,
-                            ),
-                          ),
-                        );
-                      },
-                      icon: const Icon(Icons.payments, size: 18),
-                      label: const Text(
-                        'Collect Rent',
+                      const SizedBox(height: 2),
+                      Text(
+                        isOccupied
+                            ? '${tenant?.name ?? activeLease?.tenantName ?? 'Occupied'}${buildingName.isNotEmpty ? ' · $buildingName' : ''}'
+                            : '${buildingName.isNotEmpty ? '$buildingName · ' : ''}Available to rent',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: isOccupied
+                              ? AppTheme.textSecondary
+                              : AppTheme.vacant,
+                          fontWeight: isOccupied
+                              ? FontWeight.w500
+                              : FontWeight.w600,
+                        ),
                       ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppTheme.primary,
-                        foregroundColor: Colors.white,
+                    ],
+                  ),
+                ),
+                AppTheme.statusChip(
+                  isOccupied ? 'Occupied' : 'Vacant',
+                  isOccupied ? AppTheme.occupied : AppTheme.vacant,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: AppTheme.insetDecoration(radius: AppTheme.radiusMd),
+            child: Column(
+              children: [
+                if (buildingName.isNotEmpty) ...[
+                  _bottomSheetRow('Building', buildingName),
+                  const Divider(),
+                ],
+                _bottomSheetRow('Flat Number', flat.flatNumber),
+                if (flat.floor.isNotEmpty) ...[
+                  const Divider(),
+                  _bottomSheetRow('Floor', flat.floor),
+                ],
+                const Divider(),
+                if (isOccupied && tenant != null) ...[
+                  _bottomSheetRow('Tenant', tenant.name),
+                  const Divider(),
+                  _bottomSheetRow(
+                    'Phone',
+                    tenant.phone,
+                    onTap: () => WhatsAppHelper.callPhone(phone: tenant.phone),
+                    valueColor: AppTheme.primary,
+                  ),
+                  if (tenant.phone2.isNotEmpty) ...[
+                    const Divider(),
+                    _bottomSheetRow(
+                      'Alternate Phone',
+                      tenant.phone2,
+                      onTap: () =>
+                          WhatsAppHelper.callPhone(phone: tenant.phone2),
+                      valueColor: AppTheme.primary,
+                    ),
+                  ],
+                  const Divider(),
+                ],
+                if (activeLease != null)
+                  _bottomSheetRow(
+                    'Monthly Rent',
+                    '₹${p.rentFor(activeLease).toStringAsFixed(0)}',
+                    isMoney: true,
+                  ),
+                if (isOccupied && activeLease != null) ...[
+                  const Divider(),
+                  _bottomSheetRow(
+                    'Lease Period',
+                    '${DateFormatters.formatDate(activeLease.leaseStart)} → ${DateFormatters.formatDate(activeLease.leaseEnd)}',
+                  ),
+                  if (activeLease.securityDeposit > 0) ...[
+                    const Divider(),
+                    _bottomSheetRow(
+                      'Security Deposit',
+                      '₹${activeLease.securityDeposit.toStringAsFixed(0)}',
+                      isMoney: true,
+                    ),
+                  ],
+                  if (activeLease.advanceMonths > 0) ...[
+                    const Divider(),
+                    _bottomSheetRow(
+                      'Advance Months',
+                      '${activeLease.advanceMonths} mo',
+                    ),
+                  ],
+                  const Divider(),
+                  _bottomSheetRow(
+                    'Pending Rent',
+                    '₹${pendingRent.toStringAsFixed(0)}',
+                    isMoney: true,
+                    valueColor: pendingRent > 0
+                        ? AppTheme.danger
+                        : AppTheme.success,
+                  ),
+                  const Divider(),
+                  _bottomSheetRow(
+                    'Advance Credit',
+                    '₹${advanceAmount.toStringAsFixed(0)}',
+                    isMoney: true,
+                    valueColor: advanceAmount > 0
+                        ? AppTheme.info
+                        : AppTheme.textSecondary,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (isOccupied && activeLease != null && activeLease.id != null) ...[
+            const SizedBox(height: 16),
+            LayoutBuilder(
+              builder: (_, constraints) {
+                final collectBtn = ElevatedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => CollectRentScreen(
+                          leaseId: activeLease.id,
+                          tenantName: tenant?.name,
+                          flatNo: flat.flatNumber,
+                        ),
                       ),
-                    );
-                    final notifyBtn = tenant == null
-                        ? null
-                        : OutlinedButton.icon(
-                            onPressed: () {
-                              Navigator.pop(context);
-                              _showNotifyDialog(context, tenant, activeLease);
-                            },
-                            icon: const Icon(Icons.notifications_outlined, size: 18),
-                            label: const Text(
-                              'Notify',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          );
-                    if (notifyBtn == null) {
-                      return SizedBox(width: double.infinity, child: collectBtn);
-                    }
-                    final stackThreshold =
-                        MediaQuery.textScalerOf(context).scale(1) > 1.15
-                            ? 370.0
-                            : 330.0;
-                    if (constraints.maxWidth < stackThreshold) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          collectBtn,
-                          const SizedBox(height: 10),
-                          notifyBtn,
-                        ],
-                      );
-                    }
-                    return Row(
-                      children: [
-                        Expanded(child: collectBtn),
-                        const SizedBox(width: 10),
-                        Expanded(child: notifyBtn),
-                      ],
                     );
                   },
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => TenantDetailsScreen(tenantId: activeLease.tenantId),
+                  icon: const Icon(Icons.payments, size: 18),
+                  label: const Text(
+                    'Collect Rent',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.primary,
+                    foregroundColor: Colors.white,
+                  ),
+                );
+                final notifyBtn = tenant == null
+                    ? null
+                    : OutlinedButton.icon(
+                        onPressed: () {
+                          Navigator.pop(context);
+                          _showNotifyDialog(context, tenant, activeLease);
+                        },
+                        icon: const Icon(
+                          Icons.notifications_outlined,
+                          size: 18,
+                        ),
+                        label: const Text(
+                          'Notify',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       );
-                    },
-                    icon: const Icon(Icons.person_outline, size: 18),
-                    label: const Text(
-                      'View Tenant & Payment History',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
+                if (notifyBtn == null) {
+                  return SizedBox(width: double.infinity, child: collectBtn);
+                }
+                final stackThreshold =
+                    MediaQuery.textScalerOf(context).scale(1) > 1.15
+                    ? 370.0
+                    : 330.0;
+                if (constraints.maxWidth < stackThreshold) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      collectBtn,
+                      const SizedBox(height: 10),
+                      notifyBtn,
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: collectBtn),
+                    const SizedBox(width: 10),
+                    Expanded(child: notifyBtn),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          TenantDetailsScreen(tenantId: activeLease.tenantId),
                     ),
-                  ),
+                  );
+                },
+                icon: const Icon(Icons.person_outline, size: 18),
+                label: const Text(
+                  'View Tenant & Payment History',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
                 ),
-              ],
-              if (!isOccupied) ...[
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => MoveInScreen(
-                            buildingId: flat.buildingId,
-                            flatId: flat.id,
-                          ),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.person_add, size: 18),
-                    label: const Text('Move In Tenant'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.vacant,
-                      foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+          if (!isOccupied) ...[
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => MoveInScreen(
+                        buildingId: flat.buildingId,
+                        flatId: flat.id,
+                      ),
                     ),
-                  ),
+                  );
+                },
+                icon: const Icon(Icons.person_add, size: 18),
+                label: const Text('Move In Tenant'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.vacant,
+                  foregroundColor: Colors.white,
                 ),
-              ],
-            ],
-          ),
-        );
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
 
     if (!R.isTablet(context)) {
       showModalBottomSheet(
@@ -997,17 +1052,16 @@ class _HomeScreenState extends State<HomeScreen> {
               flex: 5,
               child: Text(
                 label,
-                style: const TextStyle(fontSize: 13.5, color: AppTheme.textSecondary),
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  color: AppTheme.textSecondary,
+                ),
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
               flex: 6,
-              child: Text(
-                value,
-                textAlign: TextAlign.end,
-                style: textStyle,
-              ),
+              child: Text(value, textAlign: TextAlign.end, style: textStyle),
             ),
           ],
         ),

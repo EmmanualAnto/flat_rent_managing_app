@@ -7,6 +7,7 @@ import '../demo_data.dart' as demo;
 import '../models/flat_model.dart';
 import '../services/api_service.dart';
 import '../services/data_store.dart';
+import '../supabase_config.dart';
 import '../utils/rent_calculator.dart';
 
 class PaymentReview extends CrudFailure {
@@ -48,9 +49,45 @@ class AppProvider extends ChangeNotifier {
   final ApiService _api;
   final DataStore _store;
 
-  AppProvider({ApiService? api, DataStore? store})
-    : _api = api ?? ApiService(),
-      _store = store ?? DataStore();
+  /// Delays between automatic retries of the initial live fetch.
+  final List<Duration> retryDelays;
+
+  /// Per-attempt timeout for `move_in_tenant` RPC calls.
+  final Duration moveInTimeout;
+
+  /// Bounded automatic retry delays for transient/ambiguous `move_in_tenant`
+  /// failures using the exact same idempotency key (capped to 1 fast retry so
+  /// prolonged outages give timely feedback instead of stalling indefinitely).
+  final List<Duration> moveInRetryDelays;
+
+  AppProvider({
+    ApiService? api,
+    DataStore? store,
+    this.retryDelays = const [
+      Duration(milliseconds: 400),
+      Duration(milliseconds: 1200),
+    ],
+    this.moveInTimeout = const Duration(seconds: 10),
+    this.moveInRetryDelays = const [Duration(milliseconds: 400)],
+  }) : _api = api ?? ApiService(),
+       _store = store ?? DataStore();
+
+  /// Incremented whenever the bound session changes so that responses that
+  /// belong to a previous session are never applied.
+  int _sessionGen = 0;
+  bool _reloadQueued = false;
+
+  /// True once an authenticated server fetch has been applied for the bound
+  /// session. Local cache (missing, empty or populated) never sets it, so an
+  /// unverified empty state is never treated as a completed initial load.
+  bool _serverVerified = false;
+
+  /// Counts real data mutations (not period refreshes). A server snapshot is
+  /// only discarded when the user changed data while it was in flight.
+  int _dataWrites = 0;
+
+  /// Whether the first authenticated server synchronization has completed.
+  bool get serverVerified => _serverVerified;
 
   bool _loading = true;
   bool _refreshing = false;
@@ -91,9 +128,360 @@ class AppProvider extends ChangeNotifier {
   final Map<int, List<Lease>> _leasesByTenant = {};
   final Map<int, List<RentPayment>> _paymentsByLease = {};
 
+  // Bounded, account-isolated on-demand document cache (cleared on logout / account switch).
+  static const int _maxCachedDocs = 8;
+  static const int _maxCachedDocChars = 16 * 1024 * 1024; // ~12 MB decoded
+  final LinkedHashMap<String, Map<String, String>> _docCache = LinkedHashMap();
+  int _docCacheChars = 0;
+  final Map<String, Future<Map<String, String>>> _docInFlight = {};
+
+  void _clearDocumentCache() {
+    _docCache.clear();
+    _docCacheChars = 0;
+    _docInFlight.clear();
+  }
+
+  void _evictTenantDocumentCache(int tenantId, {String? docId}) {
+    final prefix = '$tenantId:';
+    final keysToRemove = _docCache.keys.where((k) {
+      if (!k.startsWith(prefix)) return false;
+      return docId == null || k == '$prefix$docId';
+    }).toList();
+    for (final k in keysToRemove) {
+      final removed = _docCache.remove(k);
+      _docCacheChars -= (removed?['data']?.length ?? 0);
+    }
+    if (_docCacheChars < 0) _docCacheChars = 0;
+  }
+
+  void _putDocumentCache(String key, Map<String, String> doc) {
+    final existing = _docCache.remove(key);
+    if (existing != null) {
+      _docCacheChars -= (existing['data']?.length ?? 0);
+    }
+    final len = doc['data']?.length ?? 0;
+    if (len > _maxCachedDocChars) return;
+    _docCache[key] = Map<String, String>.from(doc);
+    _docCacheChars += len;
+    while (_docCache.length > _maxCachedDocs ||
+        _docCacheChars > _maxCachedDocChars) {
+      final oldestKey = _docCache.keys.first;
+      final removed = _docCache.remove(oldestKey);
+      _docCacheChars -= (removed?['data']?.length ?? 0);
+    }
+    if (_docCacheChars < 0) _docCacheChars = 0;
+  }
+
+  /// Loads a single tenant document on demand with request deduplication,
+  /// bounded account-isolated caching, and stale-session rejection.
+  Future<Map<String, String>> loadTenantDocument(
+    int tenantId,
+    Map<String, String> doc, {
+    int? docIndex,
+  }) async {
+    final existingData = doc['data'] ?? '';
+    if (existingData.isNotEmpty) return doc;
+    if (doc['hasData'] == 'false' || AppConfig.isDemoMode) return doc;
+
+    final docId = (doc['id'] ?? '').trim();
+    if (docId.isEmpty) {
+      unawaited(loadAll());
+      throw const CrudFailure(
+        'Document metadata is outdated. Refreshing list...',
+      );
+    }
+    final cacheKey = '$tenantId:$docId';
+    final cached = _docCache.remove(cacheKey);
+    if (cached != null) {
+      _docCache[cacheKey] = cached; // LRU refresh
+      return cached;
+    }
+
+    final inFlight = _docInFlight[cacheKey];
+    if (inFlight != null) return inFlight;
+
+    final gen = _sessionGen;
+    final epoch = SupabaseConfig.sessionEpoch;
+    final sw = Stopwatch()..start();
+    _logStage('docLoad', 'rpc_start');
+
+    final future = () async {
+      try {
+        final fullDoc = await _api.getTenantDocument(
+          tenantId: tenantId,
+          docId: docId.isNotEmpty ? docId : null,
+          docIndex: docIndex,
+        );
+        if (_disposed ||
+            gen != _sessionGen ||
+            epoch != SupabaseConfig.sessionEpoch) {
+          _logStage(
+            'docLoad',
+            'discarded_session_change',
+            elapsedMs: sw.elapsedMilliseconds,
+          );
+          throw const CrudFailure('Session changed. Document load cancelled.');
+        }
+        _putDocumentCache(cacheKey, fullDoc);
+        _logStage('docLoad', 'rpc_ok', elapsedMs: sw.elapsedMilliseconds);
+        return fullDoc;
+      } on PostgrestException catch (e) {
+        _logStage(
+          'docLoad',
+          'rpc_postgrest_err',
+          elapsedMs: sw.elapsedMilliseconds,
+          code: e.code ?? 'postgrest',
+        );
+        if (e.code == 'P0002' || e.code == '40001') {
+          _evictTenantDocumentCache(
+            tenantId,
+            docId: docId.isNotEmpty ? docId : null,
+          );
+          unawaited(loadAll());
+          throw const CrudFailure(
+            'This document was removed or updated. Refreshing list...',
+          );
+        }
+        throw CrudFailure(_friendlyCrudError('load document', e));
+      } catch (e) {
+        if (e is CrudFailure) rethrow;
+        _logStage(
+          'docLoad',
+          'rpc_err',
+          elapsedMs: sw.elapsedMilliseconds,
+          code: e.runtimeType.toString(),
+        );
+        throw const CrudFailure(
+          'Could not load document. Check your connection and retry.',
+        );
+      } finally {
+        _docInFlight.remove(cacheKey);
+      }
+    }();
+
+    _docInFlight[cacheKey] = future;
+    return future;
+  }
+
+  /// Appends new document(s) to a tenant without re-uploading existing attachments.
+  /// Uses a persistent server-side idempotency key ([requestKey]) and a bounded
+  /// automatic recovery retry for transient/ambiguous failures so lost responses
+  /// after commit recover cleanly without creating duplicate attachments.
+  Future<Tenant> addTenantDocuments(
+    int tenantId,
+    List<Map<String, String>> newDocs, {
+    String? expectedTenantUpdatedAt,
+    String? requestKey,
+  }) async {
+    if (newDocs.isEmpty) {
+      final existing = getTenant(tenantId);
+      if (existing != null) return existing;
+      throw const CrudFailure('Tenant not found.');
+    }
+    final existing = getTenant(tenantId);
+    if (existing == null) throw const CrudFailure('Tenant not found.');
+
+    final Tenant saved;
+    if (AppConfig.isDemoMode) {
+      final updated = Tenant(
+        id: existing.id,
+        name: existing.name,
+        phone: existing.phone,
+        phone2: existing.phone2,
+        ksebNo: existing.ksebNo,
+        address: existing.address,
+        idProof: existing.idProof,
+        documents: [...existing.documents, ...newDocs],
+        amenities: existing.amenities,
+        updatedAt: existing.updatedAt,
+      );
+      await _store.updateTenant(updated);
+      saved = updated;
+      _isOnline = true;
+    } else {
+      final token = expectedTenantUpdatedAt ?? existing.updatedAt;
+      if (token == null || token.isEmpty) {
+        unawaited(loadAll());
+        throw const CrudFailure(
+          'Record version is unavailable. Refreshing latest data — please retry.',
+        );
+      }
+      final key = (requestKey != null && requestKey.isNotEmpty)
+          ? requestKey
+          : newPaymentKey();
+      final gen = _sessionGen;
+      final epoch = SupabaseConfig.sessionEpoch;
+      bool sessionStillValid() =>
+          !_disposed &&
+          gen == _sessionGen &&
+          epoch == SupabaseConfig.sessionEpoch;
+
+      Tenant? rpcResult;
+      var attempt = 0;
+      while (true) {
+        if (!sessionStillValid()) {
+          throw const CrudFailure('Session changed. Upload cancelled.');
+        }
+        attempt++;
+        try {
+          rpcResult = await _api.addTenantDocuments(
+            tenantId: tenantId,
+            documents: newDocs,
+            expectedTenantUpdatedAt: token,
+            requestKey: key,
+          );
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Upload cancelled.');
+          }
+          _isOnline = true;
+          break;
+        } on PostgrestException catch (e) {
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Upload cancelled.');
+          }
+          if (e.code == '40001') {
+            unawaited(loadAll());
+            throw CrudFailure(_friendlyCrudError('add documents', e));
+          }
+          if (_isDefinitiveRejection(e)) {
+            throw CrudFailure(_friendlyCrudError('add documents', e));
+          }
+          if (attempt <= moveInRetryDelays.length) {
+            await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
+            continue;
+          }
+          _isOnline = false;
+          throw const CrudFailure(
+            'Could not confirm document upload. Refresh before retrying to verify.',
+          );
+        } catch (e) {
+          if (e is CrudFailure) rethrow;
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Upload cancelled.');
+          }
+          if (attempt <= moveInRetryDelays.length) {
+            await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
+            continue;
+          }
+          _isOnline = false;
+          throw const CrudFailure(
+            'Could not upload documents. Check your connection and try again.',
+          );
+        }
+      }
+      saved = rpcResult;
+    }
+
+    await _commitConfirmed(
+      () {
+        _tenants = [
+          for (final x in _tenants)
+            if (x.id == saved.id) saved else x,
+        ];
+      },
+      dirty: const {'tenants'},
+      persistDemo: true,
+    );
+    return saved;
+  }
+
+  /// Removes a single document from a tenant without downloading/re-uploading others.
+  Future<Tenant> deleteTenantDocument(
+    int tenantId,
+    Map<String, String> doc, {
+    int? docIndex,
+    String? expectedTenantUpdatedAt,
+  }) async {
+    final existing = getTenant(tenantId);
+    if (existing == null) throw const CrudFailure('Tenant not found.');
+    final docId = (doc['id'] ?? '').trim();
+
+    final Tenant saved;
+    if (AppConfig.isDemoMode) {
+      final nextDocs = [...existing.documents];
+      if (docId.isNotEmpty) {
+        nextDocs.removeWhere((d) => (d['id'] ?? '').trim() == docId);
+      } else if (docIndex != null &&
+          docIndex >= 0 &&
+          docIndex < nextDocs.length) {
+        nextDocs.removeAt(docIndex);
+      }
+      final updated = Tenant(
+        id: existing.id,
+        name: existing.name,
+        phone: existing.phone,
+        phone2: existing.phone2,
+        ksebNo: existing.ksebNo,
+        address: existing.address,
+        idProof: existing.idProof,
+        documents: nextDocs,
+        amenities: existing.amenities,
+        updatedAt: existing.updatedAt,
+      );
+      await _store.updateTenant(updated);
+      saved = updated;
+      _isOnline = true;
+    } else {
+      if (docId.isEmpty) {
+        unawaited(loadAll());
+        throw const CrudFailure(
+          'Document metadata is outdated. Refreshing list...',
+        );
+      }
+      final token = expectedTenantUpdatedAt ?? existing.updatedAt;
+      if (token == null || token.isEmpty) {
+        unawaited(loadAll());
+        throw const CrudFailure(
+          'Record version is unavailable. Refreshing latest data — please retry.',
+        );
+      }
+      try {
+        saved = await _api.deleteTenantDocument(
+          tenantId: tenantId,
+          docId: docId.isNotEmpty ? docId : null,
+          docIndex: docIndex,
+          expectedTenantUpdatedAt: token,
+        );
+        _isOnline = true;
+      } on PostgrestException catch (e) {
+        if (e.code == '40001') unawaited(loadAll());
+        if (e.code == 'P0002') {
+          _evictTenantDocumentCache(
+            tenantId,
+            docId: docId.isNotEmpty ? docId : null,
+          );
+          unawaited(loadAll());
+          throw const CrudFailure(
+            'This document was already removed. Refreshing list...',
+          );
+        }
+        throw CrudFailure(_friendlyCrudError('remove document', e));
+      } catch (_) {
+        _isOnline = false;
+        throw const CrudFailure(
+          'Could not remove document. Check your connection and try again.',
+        );
+      }
+    }
+
+    _evictTenantDocumentCache(tenantId, docId: docId.isNotEmpty ? docId : null);
+    await _commitConfirmed(
+      () {
+        _tenants = [
+          for (final x in _tenants)
+            if (x.id == saved.id) saved else x,
+        ];
+      },
+      dirty: const {'tenants'},
+      persistDemo: true,
+    );
+    return saved;
+  }
+
   bool get loading => _loading;
   bool get refreshing => _refreshing;
   bool get isOnline => _isOnline;
+  int get sessionGen => _sessionGen;
   int get writeVersion => _writeVersion;
   String? get error => _error;
   List<Building> get buildings => UnmodifiableListView(_buildings);
@@ -316,15 +704,26 @@ class AppProvider extends ChangeNotifier {
   Future<void> loadAll() {
     final existing = _loadFuture;
     if (existing != null) return existing;
-    final future = _load().whenComplete(() => _loadFuture = null);
+    late final Future<void> future;
+    future = _load().whenComplete(() {
+      if (identical(_loadFuture, future)) _loadFuture = null;
+    });
     _loadFuture = future;
     return future;
   }
 
-  /// Called when a user session starts. Clears another user's cached data.
-  Future<void> bindSession(String key) {
-    if (_sessionKey == key) return loadAll();
-    _sessionKey = key;
+  /// Called on logout: drops in-memory data and ignores in-flight responses so
+  /// the next account never sees the previous account's records.
+  void unbindSession() {
+    if (_sessionKey == null) return;
+    _sessionKey = null;
+    _sessionGen++;
+    _loadFuture = null;
+    _clearInMemory();
+    _safeNotify();
+  }
+
+  void _clearInMemory() {
     _buildings = [];
     _flats = [];
     _tenants = [];
@@ -339,30 +738,50 @@ class AppProvider extends ChangeNotifier {
     _isOnline = true;
     _error = null;
     _writeVersion = 0;
+    _serverVerified = false;
+    _dataWrites = 0;
+    _reloadQueued = false;
+    _clearDocumentCache();
     _reindex();
+  }
+
+  /// Called when a user session starts. Clears another user's cached data.
+  Future<void> bindSession(String key) {
+    if (_sessionKey == key) return loadAll();
+    _sessionKey = key;
+    _sessionGen++;
+    _loadFuture = null;
+    _clearInMemory();
     return loadAll();
   }
 
   Future<void> _load() async {
+    // Until the first authenticated sync is verified the screens must keep
+    // showing skeletons wherever no usable records exist.
+    if (!_serverVerified && (!_loading || _error != null)) {
+      _loading = true;
+      _error = null;
+      _safeNotify();
+    }
+
     if (!_hydrated) {
-      // Show cached data immediately instead of a blocking spinner.
-      if (_buildings.isEmpty &&
-          _flats.isEmpty &&
-          _tenants.isEmpty &&
-          _leases.isEmpty &&
-          _payments.isEmpty) {
-        _loading = true;
-        notifyListeners();
-      }
-      await _hydrate();
-      final hasData =
+      // Show cached records immediately (if any) while sync is pending. The
+      // cache never ends the loading state, even when it holds data for only
+      // some collections or none at all.
+      final hadAnyBefore =
           _buildings.isNotEmpty ||
           _flats.isNotEmpty ||
           _tenants.isNotEmpty ||
           _leases.isNotEmpty ||
           _payments.isNotEmpty;
-      _loading = !hasData;
-      notifyListeners();
+      await _hydrate();
+      final hasAnyAfter =
+          _buildings.isNotEmpty ||
+          _flats.isNotEmpty ||
+          _tenants.isNotEmpty ||
+          _leases.isNotEmpty ||
+          _payments.isNotEmpty;
+      if (hasAnyAfter != hadAnyBefore) _safeNotify();
     }
 
     if (AppConfig.isDemoMode) {
@@ -388,6 +807,7 @@ class AppProvider extends ChangeNotifier {
         };
         _isOnline = true;
         _error = null;
+        _serverVerified = true;
       } finally {
         _loading = false;
         _refreshing = false;
@@ -399,58 +819,154 @@ class AppProvider extends ChangeNotifier {
     _refreshing = true;
     notifyListeners();
 
-    final versionAtStart = _writeVersion;
+    final gen = _sessionGen;
+    final writesAtStart = _dataWrites;
     try {
-      final results = await Future.wait<Object>([
-        _api.getBuildings(),
-        _api.getFlats(),
-        _api.getTenants(),
-        _api.getLeases(),
-        _api.getPayments(),
-      ]);
+      List<Object> results;
+      var attempt = 0;
+
+      bool isAllEmpty(List<Object> r) =>
+          (r[0] as List).isEmpty &&
+          (r[1] as List).isEmpty &&
+          (r[2] as List).isEmpty &&
+          (r[3] as List).isEmpty &&
+          (r[4] as List).isEmpty;
+
+      Future<List<Object>> fetchSnapshot() async {
+        final epoch = SupabaseConfig.sessionEpoch;
+        SupabaseConfig.reapplyToken();
+        final r = await Future.wait<Object>([
+          _api.getBuildings(),
+          _api.getFlats(),
+          _api.getTenants(),
+          _api.getLeases(),
+          _api.getPayments(),
+        ]);
+        // The session identity changed while requests were in flight, so some
+        // of them may have carried another account's headers.
+        if (epoch != SupabaseConfig.sessionEpoch) {
+          throw StateError('Session changed during load');
+        }
+        return r;
+      }
+
+      // Identity of the session the headers currently belong to must be the
+      // account this provider is bound to.
+      Future<void> verifyIdentity() async {
+        final me = await _api.getMe();
+        final expected = int.tryParse(_sessionKey ?? '');
+        final actual = (me['id'] as num?)?.toInt();
+        if (expected != null && actual != expected) {
+          throw StateError('Session does not match the signed-in account');
+        }
+      }
+
+      while (true) {
+        try {
+          results = await fetchSnapshot();
+          if (isAllEmpty(results)) {
+            // An empty list is also what RLS returns for an unauthenticated
+            // request, and a later successful getMe() cannot prove the
+            // earlier snapshot was authenticated. Verify the identity, then
+            // fetch again and trust "empty" only if the fresh snapshot is.
+            await verifyIdentity();
+            results = await fetchSnapshot();
+            if (isAllEmpty(results)) await verifyIdentity();
+          }
+          break;
+        } catch (e) {
+          if (gen != _sessionGen || attempt >= retryDelays.length) rethrow;
+          await Future<void>.delayed(retryDelays[attempt++]);
+          if (gen != _sessionGen) return;
+        }
+      }
+      if (gen != _sessionGen) return;
 
       // If the user changed data while this request was in flight, keep the
-      // optimistic local data instead of overwriting it with a stale snapshot.
-      if (versionAtStart == _writeVersion) {
+      // optimistic local data instead of overwriting it with a stale snapshot,
+      // then refresh once more. Loading stays unresolved until a snapshot is
+      // actually applied, so a discarded snapshot can never expose an empty
+      // state.
+      if (writesAtStart != _dataWrites) {
+        _reloadQueued = true;
+      } else {
+        final nextTenants = List<Tenant>.from(results[2] as List<Tenant>);
+        // Invalidate cached document bytes for any tenant whose authoritative
+        // metadata/version changed (e.g., edited on another device) or was deleted.
+        final nextTenantIds = <int>{};
+        for (final t in nextTenants) {
+          final tid = t.id;
+          if (tid == null) continue;
+          nextTenantIds.add(tid);
+          final prev = _tenantById[tid];
+          if (prev != null &&
+              (prev.updatedAt != t.updatedAt ||
+                  prev.documents.length != t.documents.length)) {
+            _evictTenantDocumentCache(tid);
+          }
+        }
+        for (final prevId in _tenantById.keys) {
+          if (!nextTenantIds.contains(prevId)) {
+            _evictTenantDocumentCache(prevId);
+          }
+        }
         _buildings = List<Building>.from(results[0] as List<Building>);
         _flats = List<Flat>.from(results[1] as List<Flat>);
-        _tenants = List<Tenant>.from(results[2] as List<Tenant>);
+        _tenants = nextTenants;
         _leases = List<Lease>.from(results[3] as List<Lease>);
         _payments = List<RentPayment>.from(results[4] as List<RentPayment>);
         _isOnline = true;
         _error = null;
         _reindex();
+        // Compute derived financial summaries before notifying so no frame
+        // ever renders zero totals while data is already in memory.
+        _dueSummary = _computeDueLocally();
+        _occupancy = {
+          'totalFlats': totalFlats,
+          'occupiedFlats': occupiedFlats,
+          'vacantFlats': vacantFlats,
+        };
         _writeVersion++;
+        _serverVerified = true;
         _loading = false;
-        notifyListeners();
+        _refreshing = false;
+        _safeNotify();
       }
 
-      // These summaries are derived from data we already have, so compute
-      // them locally instead of spending two more round-trips.
-      _dueSummary = _computeDueLocally();
-      _occupancy = {
-        'totalFlats': totalFlats,
-        'occupiedFlats': occupiedFlats,
-        'vacantFlats': vacantFlats,
-      };
-      _amenitiesCatalog = await _store.getAmenitiesCatalog();
-      _isOnline = true;
-      _error = null;
+      final amenities = await _store.getAmenitiesCatalog();
+      if (gen != _sessionGen) return;
+      _amenitiesCatalog = amenities;
 
       // Mirror to disk without blocking the UI, and never replay stale offline ops into live Supabase.
-      unawaited(
-        _store.saveAllFromApi(_buildings, _flats, _tenants, _leases, _payments),
-      );
-      unawaited(_store.clearPendingOps());
+      unawaited(_mirror().catchError((Object _) {}));
+      unawaited(_store.clearPendingOps().catchError((Object _) {}));
     } catch (_) {
+      if (gen != _sessionGen) return;
       if (!_hydrated) await _hydrate();
       _isOnline = false;
-      _error = 'Offline — showing saved data';
+      final hasData =
+          _buildings.isNotEmpty || _flats.isNotEmpty || _tenants.isNotEmpty;
+      _error = hasData
+          ? 'Offline — showing saved data'
+          : 'Could not load your data. Check your connection and retry.';
       if (_dueSummary.isEmpty) _dueSummary = _computeDueLocally();
-    } finally {
+      // A failed sync resolves the loading state with an explicit error so
+      // screens show an error/retry (or cached records), never an empty state.
       _loading = false;
       _refreshing = false;
-      notifyListeners();
+      _safeNotify();
+    } finally {
+      if (gen == _sessionGen) {
+        if (_reloadQueued) {
+          _reloadQueued = false;
+          scheduleMicrotask(() {
+            if (!_disposed && gen == _sessionGen) unawaited(loadAll());
+          });
+        } else if (_refreshing) {
+          _refreshing = false;
+          _safeNotify();
+        }
+      }
     }
   }
 
@@ -489,19 +1005,32 @@ class AppProvider extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _mirror() async {
+  Future<void> _mirror([Set<String>? dirtyTables]) async {
+    final gen = _sessionGen;
+    final nsVersion = _store.namespaceVersion;
+    final version = _writeVersion;
+    final bSnap = List<Building>.from(_buildings);
+    final fSnap = List<Flat>.from(_flats);
+    final tSnap = List<Tenant>.from(_tenants);
+    final lSnap = List<Lease>.from(_leases);
+    final pSnap = List<RentPayment>.from(_payments);
+    if (gen != _sessionGen) return;
     await _store.saveAllFromApi(
-      _buildings,
-      _flats,
-      _tenants,
-      _leases,
-      _payments,
+      bSnap,
+      fSnap,
+      tSnap,
+      lSnap,
+      pSnap,
+      dirtyTables: dirtyTables,
+      expectedNamespaceVersion: nsVersion,
+      writeVersion: version,
     );
   }
 
-  void _applyCommitState(void Function() change) {
+  void _applyCommitState(void Function() change, {bool dataChange = true}) {
     change();
     _writeVersion++;
+    if (dataChange) _dataWrites++;
     _reindex();
     _dueSummary = _computeDueLocally();
     _occupancy = {
@@ -512,14 +1041,29 @@ class AppProvider extends ChangeNotifier {
     _safeNotify();
   }
 
-  void _commit(void Function() change) {
+  void _commit(void Function() change, {Set<String>? dirty}) {
     _applyCommitState(change);
-    unawaited(_mirror());
+    unawaited(_mirror(dirty).catchError((Object _) {}));
   }
 
-  Future<void> _commitAndPersist(void Function() change) async {
+  /// Applies an already-confirmed write to in-memory state immediately.
+  ///
+  /// In live mode Supabase has already confirmed persistence, so local cache
+  /// mirroring runs asynchronously in the background (writing only [dirty]
+  /// tables) instead of blocking the UI/dialog close. In demo mode local
+  /// storage is the source of truth, so [persistDemo] awaits the dirty write
+  /// only when the individual store method did not already persist it.
+  Future<void> _commitConfirmed(
+    void Function() change, {
+    required Set<String> dirty,
+    bool persistDemo = false,
+  }) async {
     _applyCommitState(change);
-    await _mirror();
+    if (AppConfig.isDemoMode) {
+      if (persistDemo) await _mirror(dirty);
+    } else {
+      unawaited(_mirror(dirty).catchError((Object _) {}));
+    }
   }
 
   Flat _flatWithBuildingName(Flat f, String? buildingName) => Flat(
@@ -558,7 +1102,10 @@ class AppProvider extends ChangeNotifier {
         throw CrudFailure(_friendlyCrudError('add building', e));
       }
     }
-    await _commitAndPersist(() => _buildings = [..._buildings, saved]);
+    await _commitConfirmed(
+      () => _buildings = [..._buildings, saved],
+      dirty: const {'buildings'},
+    );
     return saved;
   }
 
@@ -576,38 +1123,42 @@ class AppProvider extends ChangeNotifier {
         throw CrudFailure(_friendlyCrudError('update building', e));
       }
     }
-    await _commitAndPersist(() {
-      _buildings = [
-        for (final x in _buildings)
-          if (x.id == saved.id) saved else x,
-      ];
-      _flats = [
-        for (final f in _flats)
-          if (f.buildingId == saved.id)
-            _flatWithBuildingName(f, saved.buildingName)
-          else
-            f,
-      ];
-      _leases = [
-        for (final l in _leases)
-          if (l.buildingId == saved.id ||
-              _flatById[l.flatId]?.buildingId == saved.id)
-            l.copyWith(buildingName: saved.buildingName)
-          else
-            l,
-      ];
-      _payments = [
-        for (final p in _payments)
-          if (p.buildingId == saved.id ||
-              _leaseById[p.leaseId]?.buildingId == saved.id ||
-              _flatById[p.flatId ?? _leaseById[p.leaseId]?.flatId]
-                      ?.buildingId ==
-                  saved.id)
-            p.copyWith(buildingName: saved.buildingName)
-          else
-            p,
-      ];
-    });
+    await _commitConfirmed(
+      () {
+        _buildings = [
+          for (final x in _buildings)
+            if (x.id == saved.id) saved else x,
+        ];
+        _flats = [
+          for (final f in _flats)
+            if (f.buildingId == saved.id)
+              _flatWithBuildingName(f, saved.buildingName)
+            else
+              f,
+        ];
+        _leases = [
+          for (final l in _leases)
+            if (l.buildingId == saved.id ||
+                _flatById[l.flatId]?.buildingId == saved.id)
+              l.copyWith(buildingName: saved.buildingName)
+            else
+              l,
+        ];
+        _payments = [
+          for (final p in _payments)
+            if (p.buildingId == saved.id ||
+                _leaseById[p.leaseId]?.buildingId == saved.id ||
+                _flatById[p.flatId ?? _leaseById[p.leaseId]?.flatId]
+                        ?.buildingId ==
+                    saved.id)
+              p.copyWith(buildingName: saved.buildingName)
+            else
+              p,
+        ];
+      },
+      dirty: const {'buildings', 'flats', 'leases', 'payments'},
+      persistDemo: true,
+    );
     return saved;
   }
 
@@ -627,10 +1178,10 @@ class AppProvider extends ChangeNotifier {
         throw CrudFailure(_friendlyCrudError('delete building', e));
       }
     }
-    await _commitAndPersist(() {
+    await _commitConfirmed(() {
       _buildings = _buildings.where((b) => b.id != id).toList();
       _flats = _flats.where((f) => f.buildingId != id).toList();
-    });
+    }, dirty: const {'buildings', 'flats'});
   }
 
   // --- Flats ---
@@ -654,7 +1205,10 @@ class AppProvider extends ChangeNotifier {
         throw CrudFailure(_friendlyCrudError('add flat', e));
       }
     }
-    await _commitAndPersist(() => _flats = [..._flats, saved]);
+    await _commitConfirmed(
+      () => _flats = [..._flats, saved],
+      dirty: const {'flats'},
+    );
     return saved;
   }
 
@@ -701,34 +1255,39 @@ class AppProvider extends ChangeNotifier {
       }
     }
 
-    await _commitAndPersist(() {
-      _flats = [
-        for (final x in _flats)
-          if (x.id == saved.id) saved else x,
-      ];
-      _leases = [
-        for (final l in _leases)
-          if (l.flatId == saved.id)
-            l.copyWith(
-              flatNumber: saved.flatNumber,
-              buildingId: saved.buildingId,
-              buildingName: saved.buildingName,
-            )
-          else
-            l,
-      ];
-      _payments = [
-        for (final p in _payments)
-          if (p.flatId == saved.id || _leaseById[p.leaseId]?.flatId == saved.id)
-            p.copyWith(
-              flatNumber: saved.flatNumber,
-              buildingId: saved.buildingId,
-              buildingName: saved.buildingName,
-            )
-          else
-            p,
-      ];
-    });
+    await _commitConfirmed(
+      () {
+        _flats = [
+          for (final x in _flats)
+            if (x.id == saved.id) saved else x,
+        ];
+        _leases = [
+          for (final l in _leases)
+            if (l.flatId == saved.id)
+              l.copyWith(
+                flatNumber: saved.flatNumber,
+                buildingId: saved.buildingId,
+                buildingName: saved.buildingName,
+              )
+            else
+              l,
+        ];
+        _payments = [
+          for (final p in _payments)
+            if (p.flatId == saved.id ||
+                _leaseById[p.leaseId]?.flatId == saved.id)
+              p.copyWith(
+                flatNumber: saved.flatNumber,
+                buildingId: saved.buildingId,
+                buildingName: saved.buildingName,
+              )
+            else
+              p,
+        ];
+      },
+      dirty: const {'flats', 'leases', 'payments'},
+      persistDemo: true,
+    );
     return saved;
   }
 
@@ -748,8 +1307,9 @@ class AppProvider extends ChangeNotifier {
         throw CrudFailure(_friendlyCrudError('delete flat', e));
       }
     }
-    await _commitAndPersist(
+    await _commitConfirmed(
       () => _flats = _flats.where((f) => f.id != id).toList(),
+      dirty: const {'flats'},
     );
   }
 
@@ -767,49 +1327,76 @@ class AppProvider extends ChangeNotifier {
         throw CrudFailure(_friendlyCrudError('add tenant', e));
       }
     }
-    await _commitAndPersist(() => _tenants = [..._tenants, saved]);
+    await _commitConfirmed(
+      () => _tenants = [..._tenants, saved],
+      dirty: const {'tenants'},
+    );
     return saved;
   }
 
+  /// Returns true only when [e] is a definitive client/business rejection from
+  /// PostgreSQL (meaning the transaction definitely rolled back). Ambiguous
+  /// gateway, connection, or timeout PostgrestExceptions return false so
+  /// idempotency keys are retained for safe recovery.
+  static bool _isDefinitiveRejection(PostgrestException e) {
+    const definitiveCodes = {
+      '22023', // invalid_parameter_value
+      '23503', // foreign_key_violation
+      '23505', // unique_violation
+      '23514', // check_violation
+      '28000', // invalid_authorization_specification
+      '42501', // insufficient_privilege
+      'P0001', // raise_exception (business rule)
+      'P0002', // no_data_found
+    };
+    return definitiveCodes.contains((e.code ?? '').toUpperCase());
+  }
+
   Future<Tenant> updateTenant(Tenant t) async {
-    final Tenant saved;
-    if (AppConfig.isDemoMode) {
-      await _store.updateTenant(t);
-      saved = t;
-      _isOnline = true;
-    } else {
-      try {
-        saved = await _api.updateTenant(t);
-        _isOnline = true;
-      } catch (e) {
-        throw CrudFailure(_friendlyCrudError('update tenant', e));
+    if (!AppConfig.isDemoMode) {
+      if (t.id == null) {
+        throw const CrudFailure('Cannot update tenant without an id.');
       }
+      final expectedAt = t.updatedAt ?? getTenant(t.id!)?.updatedAt;
+      final res = await updateTenantAndLease(
+        t,
+        null,
+        expectedTenantUpdatedAt: expectedAt,
+      );
+      return res.tenant;
     }
-    await _commitAndPersist(() {
-      _tenants = [
-        for (final x in _tenants)
-          if (x.id == saved.id) saved else x,
-      ];
-      _leases = [
-        for (final l in _leases)
-          if (l.tenantId == saved.id)
-            l.copyWith(
-              tenantName: saved.name,
-              tenantPhone: saved.phone,
-              tenantAddress: saved.address,
-            )
-          else
-            l,
-      ];
-      _payments = [
-        for (final p in _payments)
-          if (p.tenantId == saved.id ||
-              _leaseById[p.leaseId]?.tenantId == saved.id)
-            p.copyWith(tenantName: saved.name)
-          else
-            p,
-      ];
-    });
+    await _store.updateTenant(t);
+    final saved = t;
+    _isOnline = true;
+    await _commitConfirmed(
+      () {
+        _tenants = [
+          for (final x in _tenants)
+            if (x.id == saved.id) saved else x,
+        ];
+        _leases = [
+          for (final l in _leases)
+            if (l.tenantId == saved.id)
+              l.copyWith(
+                tenantName: saved.name,
+                tenantPhone: saved.phone,
+                tenantAddress: saved.address,
+              )
+            else
+              l,
+        ];
+        _payments = [
+          for (final p in _payments)
+            if (p.tenantId == saved.id ||
+                _leaseById[p.leaseId]?.tenantId == saved.id)
+              p.copyWith(tenantName: saved.name)
+            else
+              p,
+        ];
+      },
+      dirty: const {'tenants', 'leases', 'payments'},
+      persistDemo: true,
+    );
     return saved;
   }
 
@@ -829,9 +1416,417 @@ class AppProvider extends ChangeNotifier {
         throw CrudFailure(_friendlyCrudError('delete tenant', e));
       }
     }
-    await _commitAndPersist(
+    await _commitConfirmed(
       () => _tenants = _tenants.where((t) => t.id != id).toList(),
+      dirty: const {'tenants'},
     );
+  }
+
+  /// Non-reversible 64-bit FNV-1a hex fingerprint for move-in idempotency key
+  /// lookup so no sensitive tenant PII is ever persisted in SharedPreferences.
+  static String _moveInFingerprint(Tenant t, Lease l) {
+    final raw =
+        '${l.flatId}|${t.name.trim()}|${t.phone.trim()}|${t.phone2.trim()}|'
+        '${t.ksebNo.trim()}|${t.address.trim()}|${t.idProof.trim()}|'
+        '${t.documents.length}|${t.amenities.length}|'
+        '${l.leaseStart}|${l.leaseEnd}|${l.monthlyRent.toStringAsFixed(2)}|'
+        '${l.advanceMonths}|${l.securityDeposit.toStringAsFixed(2)}';
+    var h1 = 0x811c9dc5;
+    var h2 = 0x01000193;
+    for (var i = 0; i < raw.length; i++) {
+      final c = raw.codeUnitAt(i);
+      h1 = ((h1 ^ c) * 0x01000193) & 0xffffffff;
+      h2 = ((h2 ^ (c + i)) * 0x01000193) & 0xffffffff;
+    }
+    return '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
+  }
+
+  /// Atomically validates and saves tenant profile + optional active lease
+  /// via the `update_tenant_and_lease` RPC (1 round-trip, zero partial success,
+  /// mandatory optimistic concurrency via original snapshot `updatedAt`).
+  Future<({Tenant tenant, Lease? lease})> updateTenantAndLease(
+    Tenant t,
+    Lease? lease, {
+    String? expectedTenantUpdatedAt,
+    String? expectedLeaseUpdatedAt,
+    bool includeDocuments = false,
+    List<String>? removedDocIds,
+  }) async {
+    if (t.id == null) {
+      throw const CrudFailure('Cannot update tenant without an id.');
+    }
+    final existingTenant = getTenant(t.id!);
+
+    Lease? leaseToSave;
+    Lease? beforeLease;
+    if (lease != null) {
+      if (lease.moveOutDate != null) {
+        throw const CrudFailure(
+          'Historical moved-out leases cannot be modified.',
+        );
+      }
+      beforeLease = getLease(lease.id!);
+      if (beforeLease == null ||
+          beforeLease.moveOutDate != null ||
+          beforeLease.monthlyRent != lease.monthlyRent ||
+          beforeLease.flatId != lease.flatId ||
+          beforeLease.tenantId != lease.tenantId ||
+          ((beforeLease.leaseStart != lease.leaseStart ||
+                  beforeLease.advanceMonths != lease.advanceMonths) &&
+              (beforeLease.changes.isNotEmpty ||
+                  getPaymentsByLease(lease.id!).isNotEmpty))) {
+        throw const CrudFailure(
+          'Cannot alter a financial agreement. Use Change Rent.',
+        );
+      }
+      leaseToSave = lease.copyWith(changes: beforeLease.changes);
+    }
+
+    final Tenant savedTenant;
+    final Lease? savedLease;
+
+    if (AppConfig.isDemoMode) {
+      await _store.updateTenant(t);
+      if (leaseToSave != null) await _store.updateLease(leaseToSave);
+      savedTenant = t;
+      savedLease = leaseToSave;
+      _isOnline = true;
+    } else {
+      final tenantToken =
+          expectedTenantUpdatedAt ?? t.updatedAt ?? existingTenant?.updatedAt;
+      final leaseToken = leaseToSave == null
+          ? null
+          : (expectedLeaseUpdatedAt ??
+                leaseToSave.updatedAt ??
+                beforeLease?.updatedAt);
+      if (tenantToken == null || tenantToken.isEmpty) {
+        unawaited(loadAll());
+        throw const CrudFailure(
+          'Record version is unavailable. Refreshing latest data — please retry.',
+        );
+      }
+      if (leaseToSave != null && (leaseToken == null || leaseToken.isEmpty)) {
+        unawaited(loadAll());
+        throw const CrudFailure(
+          'Lease version is unavailable. Refreshing latest data — please retry.',
+        );
+      }
+      try {
+        final res = await _api.updateTenantAndLease(
+          tenant: t,
+          lease: leaseToSave,
+          expectedTenantUpdatedAt: tenantToken,
+          expectedLeaseUpdatedAt: leaseToken,
+          includeDocuments: includeDocuments,
+          removedDocIds: removedDocIds,
+        );
+        savedTenant = res.tenant;
+        savedLease = res.lease;
+        _isOnline = true;
+        if (includeDocuments && savedTenant.id != null) {
+          _evictTenantDocumentCache(savedTenant.id!);
+        }
+      } on PostgrestException catch (e) {
+        if (e.code == '40001') {
+          // Reconcile local state with the authoritative server record so the
+          // user sees the latest version before retrying.
+          unawaited(loadAll());
+        }
+        throw CrudFailure(_friendlyCrudError('update tenant', e));
+      } catch (_) {
+        // Network drop / lost response: the atomic edit MAY have committed on
+        // the server; keep stale-edit protection intact and instruct refresh.
+        _isOnline = false;
+        throw const CrudFailure(
+          'Connection lost while saving changes. Refresh to verify whether your update was saved before retrying.',
+        );
+      }
+    }
+
+    final enrichedLease = savedLease != null
+        ? _enrichLease(
+            savedLease.copyWith(
+              tenantName: savedTenant.name,
+              tenantPhone: savedTenant.phone,
+              tenantAddress: savedTenant.address,
+            ),
+          )
+        : null;
+
+    await _commitConfirmed(
+      () {
+        _tenants = [
+          for (final x in _tenants)
+            if (x.id == savedTenant.id) savedTenant else x,
+        ];
+        _leases = [
+          for (final l in _leases)
+            if (enrichedLease != null && l.id == enrichedLease.id)
+              enrichedLease
+            else if (l.tenantId == savedTenant.id)
+              l.copyWith(
+                tenantName: savedTenant.name,
+                tenantPhone: savedTenant.phone,
+                tenantAddress: savedTenant.address,
+              )
+            else
+              l,
+        ];
+        _payments = [
+          for (final p in _payments)
+            if (p.tenantId == savedTenant.id ||
+                _leaseById[p.leaseId]?.tenantId == savedTenant.id)
+              p.copyWith(tenantName: savedTenant.name)
+            else
+              p,
+        ];
+      },
+      dirty: const {'tenants', 'leases', 'payments'},
+      persistDemo: true,
+    );
+
+    return (tenant: savedTenant, lease: enrichedLease);
+  }
+
+  /// Sanitized diagnostic logger for operation stages (never logs credentials,
+  /// tokens, tenant PII, or document contents).
+  void _logStage(
+    String op,
+    String stage, {
+    int? attempt,
+    int? elapsedMs,
+    int? count,
+    String? code,
+  }) {
+    if (!kDebugMode) return;
+    final parts = <String>[
+      '[$op] stage=$stage',
+      if (attempt != null) 'attempt=$attempt',
+      if (elapsedMs != null) 'ms=$elapsedMs',
+      if (count != null) 'count=$count',
+      if (code != null && code.isNotEmpty) 'code=$code',
+    ];
+    debugPrint(parts.join(' '));
+  }
+
+  void _logMoveInStage(
+    String stage, {
+    int? attempt,
+    int? elapsedMs,
+    String? code,
+  }) => _logStage(
+    'moveIn',
+    stage,
+    attempt: attempt,
+    elapsedMs: elapsedMs,
+    code: code,
+  );
+
+  /// Atomically creates a tenant, creates their initial lease, and updates
+  /// flat occupancy via `move_in_tenant` RPC (1 round-trip, durable
+  /// account-scoped idempotency key, and bounded automatic retry/reconciliation
+  /// on transient or ambiguous failures).
+  Future<({Tenant tenant, Lease lease})> moveIn(
+    Tenant tenant,
+    Lease leaseTemplate, {
+    String? requestKey,
+  }) async {
+    final totalSw = Stopwatch()..start();
+    if (!validRent(leaseTemplate.monthlyRent) ||
+        leaseTemplate.changes.isNotEmpty) {
+      throw const CrudFailure('Enter a valid agreed rent');
+    }
+
+    final fp = AppConfig.isDemoMode
+        ? null
+        : _moveInFingerprint(tenant, leaseTemplate);
+    final pendingKey = fp == null ? null : await _store.getPendingMoveInKey(fp);
+    final isRecoveryRetry =
+        (requestKey != null && requestKey.isNotEmpty) || pendingKey != null;
+
+    if (!isRecoveryRetry &&
+        _activeLeaseByFlat.containsKey(leaseTemplate.flatId)) {
+      throw const CrudFailure('This flat is already occupied.');
+    }
+
+    final Tenant createdTenant;
+    final Lease createdLease;
+    Flat? updatedFlat;
+
+    if (AppConfig.isDemoMode) {
+      createdTenant = await _store.insertTenant(tenant);
+      final lease = leaseTemplate.copyWith(
+        tenantId: createdTenant.id!,
+        tenantName: createdTenant.name,
+        tenantPhone: createdTenant.phone,
+        tenantAddress: createdTenant.address,
+      );
+      createdLease = await _store.insertLease(lease);
+      _isOnline = true;
+    } else {
+      final key = (requestKey != null && requestKey.isNotEmpty)
+          ? requestKey
+          : (pendingKey ?? newPaymentKey());
+      final gen = _sessionGen;
+      final epoch = SupabaseConfig.sessionEpoch;
+      await _store.savePendingMoveInKey(fp!, key);
+
+      bool sessionStillValid() =>
+          !_disposed &&
+          gen == _sessionGen &&
+          epoch == SupabaseConfig.sessionEpoch;
+
+      ({Tenant tenant, Lease lease, Flat flat})? rpcRes;
+      var attempt = 0;
+      while (true) {
+        if (!sessionStillValid()) {
+          _logMoveInStage('cancelled_session_change', attempt: attempt);
+          throw const CrudFailure('Session changed. Move-in cancelled.');
+        }
+        attempt++;
+        final attemptSw = Stopwatch()..start();
+        _logMoveInStage('rpc_start', attempt: attempt);
+        try {
+          rpcRes = await _api
+              .moveInTenant(
+                requestKey: key,
+                tenant: tenant,
+                lease: leaseTemplate,
+              )
+              .timeout(moveInTimeout);
+          _logMoveInStage(
+            'rpc_ok',
+            attempt: attempt,
+            elapsedMs: attemptSw.elapsedMilliseconds,
+          );
+          if (!sessionStillValid()) {
+            _logMoveInStage('discarded_session_change', attempt: attempt);
+            throw const CrudFailure('Session changed. Move-in cancelled.');
+          }
+          break;
+        } on PostgrestException catch (e) {
+          final errCode = e.code ?? 'postgrest';
+          _logMoveInStage(
+            'rpc_postgrest_err',
+            attempt: attempt,
+            elapsedMs: attemptSw.elapsedMilliseconds,
+            code: errCode,
+          );
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Move-in cancelled.');
+          }
+          // Clear pending key ONLY on definitive server/business rejections.
+          if (_isDefinitiveRejection(e)) {
+            unawaited(_store.clearPendingMoveInKey());
+            throw CrudFailure(_friendlyCrudError('move in tenant', e));
+          }
+          // Ambiguous 5xx / gateway / timeout PostgrestException: retry safely
+          // with the exact same idempotency key within bounded limits.
+          if (attempt - 1 < moveInRetryDelays.length) {
+            await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
+            if (!sessionStillValid()) {
+              _logMoveInStage('cancelled_during_backoff', attempt: attempt);
+              throw const CrudFailure('Session changed. Move-in cancelled.');
+            }
+            continue;
+          }
+          _isOnline = false;
+          throw const CrudFailure(
+            'The server did not confirm move-in in time. Your request was preserved — tap Move In again or refresh to verify without creating duplicates.',
+          );
+        } on TimeoutException {
+          _logMoveInStage(
+            'rpc_timeout',
+            attempt: attempt,
+            elapsedMs: attemptSw.elapsedMilliseconds,
+            code: 'timeout',
+          );
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Move-in cancelled.');
+          }
+          if (attempt - 1 < moveInRetryDelays.length) {
+            await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
+            if (!sessionStillValid()) {
+              _logMoveInStage('cancelled_during_backoff', attempt: attempt);
+              throw const CrudFailure('Session changed. Move-in cancelled.');
+            }
+            continue;
+          }
+          _isOnline = false;
+          throw const CrudFailure(
+            'Move-in timed out before confirmation. Tap Move In again or refresh to safely verify without creating duplicates.',
+          );
+        } catch (e) {
+          if (e is CrudFailure) rethrow;
+          _logMoveInStage(
+            'rpc_err',
+            attempt: attempt,
+            elapsedMs: attemptSw.elapsedMilliseconds,
+            code: e.runtimeType.toString(),
+          );
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Move-in cancelled.');
+          }
+          if (attempt - 1 < moveInRetryDelays.length) {
+            await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
+            if (!sessionStillValid()) {
+              _logMoveInStage('cancelled_during_backoff', attempt: attempt);
+              throw const CrudFailure('Session changed. Move-in cancelled.');
+            }
+            continue;
+          }
+          _isOnline = false;
+          throw const CrudFailure(
+            'Connection lost while completing move-in. Tap Move In again or refresh to safely recover without creating duplicates.',
+          );
+        }
+      }
+
+      createdTenant = rpcRes.tenant;
+      createdLease = rpcRes.lease;
+      updatedFlat = rpcRes.flat;
+      _isOnline = true;
+      unawaited(_store.clearPendingMoveInKey());
+    }
+
+    final enriched = _enrichLease(
+      createdLease.copyWith(
+        tenantName: createdTenant.name,
+        tenantPhone: createdTenant.phone,
+        tenantAddress: createdTenant.address,
+      ),
+    );
+    await _commitConfirmed(() {
+      final hasTenant = _tenants.any((t) => t.id == createdTenant.id);
+      _tenants = hasTenant
+          ? [
+              for (final t in _tenants)
+                if (t.id == createdTenant.id) createdTenant else t,
+            ]
+          : [..._tenants, createdTenant];
+
+      final hasLease = _leases.any((l) => l.id == enriched.id);
+      _leases = hasLease
+          ? [
+              for (final l in _leases)
+                if (l.id == enriched.id) enriched else l,
+            ]
+          : [..._leases, enriched];
+
+      final i = _flats.indexWhere((f) => f.id == enriched.flatId);
+      if (i != -1) {
+        final existingFlat = _flats[i];
+        final flatFromServer = updatedFlat;
+        _flats[i] = flatFromServer != null
+            ? _flatWithBuildingName(
+                flatFromServer,
+                flatFromServer.buildingName ?? existingFlat.buildingName,
+              )
+            : _flatWithStatus(existingFlat, 'occupied');
+      }
+    }, dirty: const {'tenants', 'leases', 'flats'});
+    _logMoveInStage('commit_done', elapsedMs: totalSw.elapsedMilliseconds);
+    return (tenant: createdTenant, lease: enriched);
   }
 
   Future<Lease> updateLease(Lease l) async {
@@ -869,12 +1864,12 @@ class AppProvider extends ChangeNotifier {
       }
     }
     final enriched = _enrichLease(saved);
-    await _commitAndPersist(() {
+    await _commitConfirmed(() {
       _leases = [
         for (final x in _leases)
           if (x.id == enriched.id) enriched else x,
       ];
-    });
+    }, dirty: const {'leases'});
     return enriched;
   }
 
@@ -955,7 +1950,7 @@ class AppProvider extends ChangeNotifier {
         final i = _flats.indexWhere((f) => f.id == l.flatId);
         if (i != -1) _flats[i] = _flatWithStatus(_flats[i], 'occupied');
       }
-    });
+    }, dirty: const {'leases', 'flats'});
     return enriched;
   }
 
@@ -995,7 +1990,7 @@ class AppProvider extends ChangeNotifier {
         final fi = _flats.indexWhere((f) => f.id == result.flatId);
         if (fi != -1) _flats[fi] = _flatWithStatus(_flats[fi], 'vacant');
       }
-    });
+    }, dirty: const {'leases', 'flats'});
   }
 
   // --- Payments ---
@@ -1079,16 +2074,72 @@ class AppProvider extends ChangeNotifier {
     return matched;
   }
 
+  /// Refreshes ONLY the specified lease and its payments (2 lightweight queries
+  /// in 1 parallel RTT) instead of downloading all 5 tables + tenant base64 docs.
+  Future<bool> _reconcileLeasePayments(int leaseId) async {
+    final sw = Stopwatch()..start();
+    final gen = _sessionGen;
+    try {
+      final res = await Future.wait<Object>([
+        _api.getLease(leaseId),
+        _api.getPayments(leaseId: leaseId),
+      ]);
+      if (gen != _sessionGen) return false;
+      final freshLease = _enrichLease(res[0] as Lease);
+      final freshLeasePayments = (res[1] as List<RentPayment>)
+          .map(_enrichPayment)
+          .toList();
+      _isOnline = true;
+      _applyCommitState(() {
+        _leases = [
+          for (final x in _leases)
+            if (x.id == leaseId) freshLease else x,
+        ];
+        _payments = [
+          ..._payments.where((p) => p.leaseId != leaseId),
+          ...freshLeasePayments,
+        ];
+      });
+      unawaited(
+        _mirror(const {'leases', 'payments'}).catchError((Object _) {}),
+      );
+      _logStage(
+        'collectRent',
+        'reconcile_lease_ok',
+        elapsedMs: sw.elapsedMilliseconds,
+        count: freshLeasePayments.length,
+      );
+      return true;
+    } catch (e) {
+      _logStage(
+        'collectRent',
+        'reconcile_lease_fallback',
+        elapsedMs: sw.elapsedMilliseconds,
+        code: e.runtimeType.toString(),
+      );
+      await loadAll();
+      return _isOnline;
+    }
+  }
+
   Future<RentPayment> addPayment(RentPayment p) async =>
       (await addPaymentsBatch([p])).single;
   Future<List<RentPayment>> addPaymentsBatch(
     List<RentPayment> batch,
   ) => _financialWrite(() async {
+    final totalSw = Stopwatch()..start();
     if (batch.isEmpty) return <RentPayment>[];
+    final calcSw = Stopwatch()..start();
     final l = getLease(batch.first.leaseId)!;
     final previous = getPaymentsByLease(l.id!);
     final localRecovered = _recoverByPaymentKey(_payments, batch, l);
     if (localRecovered != null) {
+      _logStage(
+        'collectRent',
+        'local_key_recovered',
+        elapsedMs: totalSw.elapsedMilliseconds,
+        count: localRecovered.length,
+      );
       return localRecovered.map(_enrichPayment).toList();
     }
     final rows = <RentPayment>[];
@@ -1171,15 +2222,36 @@ class AppProvider extends ChangeNotifier {
         ),
       );
     }
+    _logStage(
+      'collectRent',
+      'validate_calc',
+      elapsedMs: calcSw.elapsedMilliseconds,
+      count: rows.length,
+    );
     final List<RentPayment> saved;
+    final rpcSw = Stopwatch()..start();
     try {
       saved = AppConfig.isDemoMode
           ? rows
           : await _api.recordBatch(l, previous, rows);
+      _logStage(
+        'collectRent',
+        'rpc_ok',
+        elapsedMs: rpcSw.elapsedMilliseconds,
+        count: saved.length,
+      );
     } on PostgrestException catch (e) {
+      _logStage(
+        'collectRent',
+        'rpc_postgrest_err',
+        elapsedMs: rpcSw.elapsedMilliseconds,
+        code: e.code ?? 'postgrest',
+      );
       if (e.code != 'P0001' && e.code != '23505') rethrow;
-      await loadAll();
-      if (!_isOnline) {
+      // Targeted single-lease reconciliation avoids downloading all 5 tables +
+      // base64 tenant attachments when verifying a payment conflict or retry.
+      final reconciled = await _reconcileLeasePayments(l.id!);
+      if (!reconciled || !_isOnline) {
         throw const CrudFailure(
           'Cannot verify payment. Reconnect and refresh before retrying.',
         );
@@ -1187,6 +2259,12 @@ class AppProvider extends ChangeNotifier {
       final freshLease = getLease(l.id!) ?? l;
       final recovered = _recoverByPaymentKey(_payments, rows, freshLease);
       if (recovered != null) {
+        _logStage(
+          'collectRent',
+          'server_key_recovered',
+          elapsedMs: totalSw.elapsedMilliseconds,
+          count: recovered.length,
+        );
         return recovered.map(_enrichPayment).toList();
       }
       if (e.code == '23505') {
@@ -1195,6 +2273,14 @@ class AppProvider extends ChangeNotifier {
         );
       }
       throw const PaymentReview();
+    } catch (e) {
+      _logStage(
+        'collectRent',
+        'rpc_err',
+        elapsedMs: rpcSw.elapsedMilliseconds,
+        code: e.runtimeType.toString(),
+      );
+      rethrow;
     }
     if (saved.length != batch.length) {
       throw const CrudFailure(
@@ -1202,6 +2288,7 @@ class AppProvider extends ChangeNotifier {
       );
     }
     _isOnline = true;
+    final commitSw = Stopwatch()..start();
     final enriched = saved.map(_enrichPayment).toList();
     final savedIds = enriched.map((e) => e.id).whereType<int>().toSet();
     final all = [
@@ -1209,6 +2296,18 @@ class AppProvider extends ChangeNotifier {
       ...enriched,
     ];
     await _saveFinance(_leases, all);
+    _logStage(
+      'collectRent',
+      'commit_recalc_done',
+      elapsedMs: commitSw.elapsedMilliseconds,
+      count: enriched.length,
+    );
+    _logStage(
+      'collectRent',
+      'total_done',
+      elapsedMs: totalSw.elapsedMilliseconds,
+      count: enriched.length,
+    );
     return enriched;
   });
 
@@ -1216,6 +2315,7 @@ class AppProvider extends ChangeNotifier {
     List<Lease> leases,
     List<RentPayment> payments,
   ) async {
+    const financeTables = {'leases', 'payments'};
     if (AppConfig.isDemoMode) {
       await _store.saveAllFromApi(
         _buildings,
@@ -1223,6 +2323,7 @@ class AppProvider extends ChangeNotifier {
         _tenants,
         leases,
         payments,
+        dirtyTables: financeTables,
       );
     }
     _applyCommitState(() {
@@ -1230,10 +2331,12 @@ class AppProvider extends ChangeNotifier {
       _payments = payments;
     });
     if (!AppConfig.isDemoMode) {
-      await _mirror().catchError((Object _) {
-        _error = 'Saved online. Could not refresh local cache.';
-        _safeNotify();
-      });
+      unawaited(
+        _mirror(financeTables).catchError((Object _) {
+          _error = 'Saved online. Could not refresh local cache.';
+          _safeNotify();
+        }),
+      );
     }
   }
 
@@ -1304,7 +2407,8 @@ class AppProvider extends ChangeNotifier {
 
   Future<void> retrySync() async {
     _error = null;
-    notifyListeners();
+    if (!_serverVerified) _loading = true;
+    _safeNotify();
     if (AppConfig.isDemoMode) {
       await loadAll();
       return;
@@ -1314,7 +2418,8 @@ class AppProvider extends ChangeNotifier {
       await loadAll();
     } catch (e) {
       _error = 'Sync failed — still offline';
-      notifyListeners();
+      _loading = false;
+      _safeNotify();
     }
   }
 
@@ -1347,7 +2452,7 @@ class AppProvider extends ChangeNotifier {
   double rentFor(Lease lease) => lease.currentRent;
   double occupiedRent(Flat flat) =>
       _activeLeaseByFlat[flat.id]?.currentRent ?? 0;
-  void refreshPeriod() => _applyCommitState(() {});
+  void refreshPeriod() => _applyCommitState(() {}, dataChange: false);
 
   Lease? getActiveLeaseByFlat(int flatId) => _activeLeaseByFlat[flatId];
   List<Lease> getLeasesByTenant(int tenantId) =>
@@ -1369,7 +2474,10 @@ class AppProvider extends ChangeNotifier {
       monthlyRent: rentFor(lease),
       payments: payments,
     );
-    return (pendingRent: result.pendingRent, advanceAmount: result.advanceAmount);
+    return (
+      pendingRent: result.pendingRent,
+      advanceAmount: result.advanceAmount,
+    );
   }
 
   RentCollectionProgress get portfolioCollectionProgress =>

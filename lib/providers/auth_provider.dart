@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -17,16 +18,35 @@ class AuthProvider extends ChangeNotifier {
   static const String _demoSignedOutKey = 'auth.demo.signedOut';
   static const String _demoUserIdKey = 'auth.demo.userId';
 
-  final ApiService _api = ApiService();
+  final ApiService _api;
   final DataStore _store = DataStore();
+
+  /// Max time a saved-session check may take before it counts as a temporary
+  /// connectivity failure.
+  final Duration verifyTimeout;
+
+  /// Delays between automatic re-checks after a temporary failure.
+  final List<Duration> restoreRetryDelays;
+
+  AuthProvider({
+    ApiService? api,
+    this.verifyTimeout = const Duration(seconds: 12),
+    this.restoreRetryDelays = const [Duration(milliseconds: 700)],
+  }) : _api = api ?? ApiService();
 
   Map<String, dynamic>? _user;
   String? _token;
   bool _restoring = true;
+  bool _connectionFailed = false;
 
   Map<String, dynamic>? get user => _user;
   String? get token => _token;
   bool get restoring => _restoring;
+
+  /// True when a saved session exists but could not be verified because of a
+  /// temporary problem (offline, timeout, server error). The saved session is
+  /// kept and verification can be retried with [restore].
+  bool get connectionFailed => _connectionFailed;
   bool get isLoggedIn => _token != null && _user != null;
   bool get isAdmin => _user?['role'] == 'admin';
   bool get mustChangePassword => _user?['mustChangePassword'] == true;
@@ -38,8 +58,35 @@ class AuthProvider extends ChangeNotifier {
     return (name == null || name.isEmpty) ? username : name;
   }
 
+  /// True only when the server explicitly rejected the session (revoked,
+  /// expired, unknown or malformed). Everything else — offline, timeouts,
+  /// 5xx responses — is temporary and must never erase saved credentials.
+  @visibleForTesting
+  static bool isInvalidSessionError(Object e) {
+    if (e is TimeoutException) return false;
+    if (e is PostgrestException) {
+      final code = (e.code ?? '').toUpperCase();
+      if (const {'401', '403', '42501', '28000', 'PGRST301', 'PGRST302'}
+          .contains(code)) {
+        return true;
+      }
+      final msg = e.message.toLowerCase();
+      return msg.contains('session') ||
+          msg.contains('expired') ||
+          msg.contains('revoked') ||
+          msg.contains('not authenticated') ||
+          msg.contains('unauthorized') ||
+          msg.contains('jwt') ||
+          msg.contains('invalid token');
+    }
+    // The server answered but returned no usable user (e.g. null).
+    if (e is TypeError || e is FormatException) return true;
+    return false;
+  }
+
   Future<void> restore() async {
     _restoring = true;
+    _connectionFailed = false;
     notifyListeners();
 
     if (AppConfig.isDemoMode) {
@@ -57,15 +104,38 @@ class AuthProvider extends ChangeNotifier {
         SupabaseConfig.useToken(saved);
         _token = saved;
 
-        // Throws when the token was revoked or has expired.
-        final me = await _api.getMe();
-        _applyUser(me);
+        var attempt = 0;
+        while (true) {
+          try {
+            final me = await _api.getMe().timeout(verifyTimeout);
+            _applyUser(me);
+            break;
+          } catch (e) {
+            if (isInvalidSessionError(e)) rethrow;
+            if (attempt >= restoreRetryDelays.length) {
+              // Temporary failure: keep the saved session, do not log in and do
+              // not expose any account data. The UI offers a retry.
+              _user = null;
+              _connectionFailed = true;
+              break;
+            }
+            await Future<void>.delayed(restoreRetryDelays[attempt++]);
+          }
+        }
       }
     } catch (_) {
+      // Explicitly invalid, revoked or expired session.
       await _clearSession();
     }
 
     _restoring = false;
+    notifyListeners();
+  }
+
+  /// Lets the user abandon an unverifiable saved session and sign in again.
+  Future<void> discardSavedSession() async {
+    _connectionFailed = false;
+    await _clearSession();
     notifyListeners();
   }
 
@@ -226,6 +296,7 @@ class AuthProvider extends ChangeNotifier {
   Future<void> _clearSession() async {
     _token = null;
     _user = null;
+    _connectionFailed = false;
     ApiService.currentUserId = null;
     SupabaseConfig.useToken(null);
 

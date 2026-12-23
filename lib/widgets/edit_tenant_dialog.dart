@@ -6,6 +6,7 @@ import '../responsive.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
+import 'app_header_bar.dart';
 import 'document_attachments.dart';
 import 'loading_button.dart';
 
@@ -43,7 +44,6 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
   late final TextEditingController _phone2Ctrl;
   late final TextEditingController _ksebCtrl;
   late final TextEditingController _addressCtrl;
-  late final TextEditingController _idProofCtrl;
 
   // Active lease controllers (populated if an active lease exists).
   final _advanceCtrl = TextEditingController();
@@ -53,6 +53,8 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
   Lease? _activeLease;
 
   late List<Map<String, String>> _documents;
+  bool _documentsChanged = false;
+  final Set<String> _removedDocIds = <String>{};
   late List<Map<String, dynamic>> _selectedAmenities;
   bool _saving = false;
 
@@ -126,7 +128,6 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
     );
     _ksebCtrl = TextEditingController(text: t.ksebNo);
     _addressCtrl = TextEditingController(text: t.address);
-    _idProofCtrl = TextEditingController(text: t.idProof);
     _documents = t.documents.map((d) => Map<String, String>.from(d)).toList();
     _selectedAmenities =
         t.amenities.map((a) => Map<String, dynamic>.from(a)).toList();
@@ -168,7 +169,6 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
     _phone2Ctrl.dispose();
     _ksebCtrl.dispose();
     _addressCtrl.dispose();
-    _idProofCtrl.dispose();
     _advanceCtrl.dispose();
     _depositCtrl.dispose();
     super.dispose();
@@ -309,12 +309,12 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
         phone2: phone2Norm?.displayNumber ?? phone2Raw,
         ksebNo: _ksebCtrl.text.trim(),
         address: _addressCtrl.text.trim(),
-        idProof: _idProofCtrl.text.trim(),
+        // Preserve any previously stored legacy ID proof text for backward compatibility.
+        idProof: widget.initialTenant.idProof,
         documents: _documents,
         amenities: _selectedAmenities,
       );
-      await p.updateTenant(updatedTenant);
-
+      Lease? leaseToUpdate;
       if (active != null && active.id != null) {
         final nextStart = _leaseStart != null ? _fmtIsoDate(_leaseStart!) : active.leaseStart;
         final nextEnd = _leaseEnd != null ? _fmtIsoDate(_leaseEnd!) : active.leaseEnd;
@@ -327,16 +327,23 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
             nextDeposit != active.securityDeposit;
 
         if (leaseChanged) {
-          await p.updateLease(
-            active.copyWith(
-              leaseStart: nextStart,
-              leaseEnd: nextEnd,
-              advanceMonths: nextAdvance,
-              securityDeposit: nextDeposit,
-            ),
+          leaseToUpdate = active.copyWith(
+            leaseStart: nextStart,
+            leaseEnd: nextEnd,
+            advanceMonths: nextAdvance,
+            securityDeposit: nextDeposit,
           );
         }
       }
+
+      await p.updateTenantAndLease(
+        updatedTenant,
+        leaseToUpdate,
+        expectedTenantUpdatedAt: widget.initialTenant.updatedAt,
+        expectedLeaseUpdatedAt: active?.updatedAt,
+        includeDocuments: _documentsChanged,
+        removedDocIds: _removedDocIds.isEmpty ? null : _removedDocIds.toList(),
+      );
 
       if (!mounted) return;
       Navigator.pop(context, true);
@@ -369,7 +376,7 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
         p.getLeasesByTenant(widget.tenantId).where((l) => l.moveOutDate != null).length;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Edit Tenant')),
+      appBar: const AppHeaderBar(title: 'Edit Tenant'),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
@@ -451,20 +458,10 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                         TextFormField(
                           controller: _addressCtrl,
                           maxLines: 2,
-                          textInputAction: TextInputAction.next,
+                          textInputAction: TextInputAction.done,
                           decoration: const InputDecoration(
                             labelText: 'Permanent Address (optional)',
                             prefixIcon: Icon(Icons.location_on_outlined),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextFormField(
-                          controller: _idProofCtrl,
-                          textInputAction: TextInputAction.done,
-                          decoration: const InputDecoration(
-                            labelText: 'ID Proof Details (optional)',
-                            hintText: 'e.g. Aadhaar / Passport / PAN number',
-                            prefixIcon: Icon(Icons.badge_outlined),
                           ),
                         ),
                       ],
@@ -712,10 +709,24 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                     decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),
                     padding: const EdgeInsets.all(16),
                     child: DocumentsEditor(
+                      tenantId: widget.tenantId,
                       documents: _documents,
                       emptyText: 'No documents attached yet.',
                       onChanged: (docs) {
-                        setState(() => _documents = docs);
+                        setState(() {
+                          final nextIds = docs
+                              .map((d) => (d['id'] ?? '').trim())
+                              .where((id) => id.isNotEmpty)
+                              .toSet();
+                          for (final prev in _documents) {
+                            final id = (prev['id'] ?? '').trim();
+                            if (id.isNotEmpty && !nextIds.contains(id)) {
+                              _removedDocIds.add(id);
+                            }
+                          }
+                          _documents = docs;
+                          _documentsChanged = true;
+                        });
                       },
                     ),
                   ),

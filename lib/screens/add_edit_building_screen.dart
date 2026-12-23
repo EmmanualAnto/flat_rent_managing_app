@@ -4,6 +4,7 @@ import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/loading_button.dart';
 
 class AddEditBuildingScreen extends StatefulWidget {
@@ -94,7 +95,7 @@ class _AddEditBuildingScreenState extends State<AddEditBuildingScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(editing ? 'Edit Building' : 'Add Building')),
+      appBar: AppHeaderBar(title: editing ? 'Edit Building' : 'Add Building'),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(

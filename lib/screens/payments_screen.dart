@@ -6,9 +6,10 @@ import '../responsive.dart';
 import '../services/receipt_service.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
-import '../widgets/account_menu_button.dart';
 import '../widgets/app_fab.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
+import '../widgets/app_search_field.dart';
 import '../widgets/rent_receipt_widget.dart';
 import '../widgets/screen_skeletons.dart';
 import 'collect_rent_screen.dart';
@@ -654,33 +655,20 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
           Row(
             children: [
               Expanded(
-                child: TextField(
+                child: AppSearchField(
                   controller: _searchCtrl,
-                  decoration: InputDecoration(
-                    hintText: 'Search tenant, flat, method...',
-                    isDense: true,
-                    prefixIcon: const Icon(Icons.search, size: 19),
-                    suffixIcon: _searchCtrl.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear, size: 17),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              setState(() => _visibleLimit = _pageSize);
-                            },
-                          )
-                        : null,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                  ),
+                  hintText: 'Search tenant, flat, method...',
                   onChanged: (_) => setState(() => _visibleLimit = _pageSize),
+                  onClear: () => setState(() => _visibleLimit = _pageSize),
                 ),
               ),
-              const SizedBox(width: 8),
-              PopupMenuButton<_PaymentSort>(
+              const SizedBox(width: AppTheme.spaceSm),
+              AppSortButton<_PaymentSort>(
                 tooltip: 'Sort payments',
                 initialValue: _sort,
+                active: _sort != _PaymentSort.latestFirst,
+                label: _sortLabel,
+                showLabel: showSortLabel,
                 onSelected: (v) => setState(() {
                   _sort = v;
                   _visibleLimit = _pageSize;
@@ -699,98 +687,12 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                     child: Text('Highest amount received'),
                   ),
                 ],
-                child: Container(
-                  height: 40,
-                  padding: EdgeInsets.symmetric(
-                    horizontal: showSortLabel ? 10 : 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _sort != _PaymentSort.latestFirst
-                        ? AppTheme.lavender
-                        : AppTheme.cardBg,
-                    borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                    border: Border.all(
-                      color: _sort != _PaymentSort.latestFirst
-                          ? AppTheme.lavenderBorder
-                          : AppTheme.border,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.sort_rounded,
-                        size: 18,
-                        color: AppTheme.primaryDark,
-                      ),
-                      if (showSortLabel) ...[
-                        const SizedBox(width: 5),
-                        Text(
-                          _sortLabel,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.primaryDark,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
               ),
-              const SizedBox(width: 8),
-              Tooltip(
-                message: 'Filter payments',
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                  onTap: () => _showFilterSheet(periods, activePeriod),
-                  child: Container(
-                    height: 40,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: filterCount > 0 ? AppTheme.lavender : AppTheme.cardBg,
-                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                      border: Border.all(
-                        color: filterCount > 0
-                            ? AppTheme.primary
-                            : AppTheme.border,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.tune_rounded,
-                          size: 18,
-                          color: filterCount > 0
-                              ? AppTheme.primary
-                              : AppTheme.primaryDark,
-                        ),
-                        if (filterCount > 0) ...[
-                          const SizedBox(width: 4),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.primary,
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                            child: Text(
-                              '$filterCount',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
+              const SizedBox(width: AppTheme.spaceSm),
+              AppFilterButton(
+                tooltip: 'Filter payments',
+                activeCount: filterCount,
+                onPressed: () => _showFilterSheet(periods, activePeriod),
               ),
             ],
           ),
@@ -851,9 +753,9 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
     final activePeriod = periods.any((e) => e.key == _periodFilter) ? _periodFilter : 'all';
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Payments'),
-        actions: const [AccountMenuButton(), SizedBox(width: 6)],
+      appBar: const AppHeaderBar(
+        title: 'Payments',
+        showAccount: true,
       ),
       body: p.loading && p.payments.isEmpty
           ? const PaymentsSkeleton()

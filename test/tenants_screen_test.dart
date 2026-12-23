@@ -7,6 +7,7 @@ import 'package:flat_rent_manager/app_config.dart';
 import 'package:flat_rent_manager/models/flat_model.dart';
 import 'package:flat_rent_manager/providers/app_provider.dart';
 import 'package:flat_rent_manager/providers/auth_provider.dart';
+import 'package:flat_rent_manager/screens/tenant_details_screen.dart';
 import 'package:flat_rent_manager/screens/tenants_screen.dart';
 import 'package:flat_rent_manager/services/data_store.dart';
 import 'package:flat_rent_manager/theme.dart';
@@ -193,5 +194,50 @@ void main() {
       expect(find.byTooltip('Filter tenants'), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
+  });
+
+  testWidgets('TenantDetailsScreen omits standalone ID Proof row while retaining documents, and TenantsScreen searches document names',
+      (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+
+    final target = app.tenants.first;
+    await app.updateTenant(
+      Tenant(
+        id: target.id,
+        name: target.name,
+        phone: target.phone,
+        phone2: target.phone2,
+        ksebNo: target.ksebNo,
+        address: target.address,
+        idProof: 'LEGACY-AADHAAR-9999',
+        documents: const [
+          {
+            'name': 'Passport Scan',
+            'fileName': 'passport.pdf',
+            'type': 'pdf',
+            'mime': 'application/pdf',
+            'data': '',
+          },
+        ],
+        amenities: target.amenities,
+      ),
+    );
+
+    // TenantDetailsScreen hides standalone ID Proof row but keeps attached document.
+    await tester.pumpWidget(_wrap(app, auth, TenantDetailsScreen(tenantId: target.id!)));
+    await _pumpBounded(tester);
+    expect(find.text('ID Proof'), findsNothing);
+    expect(find.text('LEGACY-AADHAAR-9999'), findsNothing);
+    expect(find.text('Passport Scan'), findsOneWidget);
+
+    // TenantsScreen search matches attached document name.
+    await tester.pumpWidget(_wrap(app, auth, const TenantsScreen()));
+    await _pumpBounded(tester);
+    await tester.enterText(find.byType(TextField), 'Passport Scan');
+    await _pumpBounded(tester);
+    expect(find.text(target.name), findsOneWidget);
   });
 }

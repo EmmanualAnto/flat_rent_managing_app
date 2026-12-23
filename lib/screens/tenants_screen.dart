@@ -4,9 +4,10 @@ import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
-import '../widgets/account_menu_button.dart';
 import '../widgets/app_fab.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
+import '../widgets/app_search_field.dart';
 import '../widgets/edit_tenant_dialog.dart';
 import '../widgets/loading_button.dart';
 import '../widgets/screen_skeletons.dart';
@@ -88,11 +89,17 @@ class _TenantsScreenState extends State<TenantsScreen> {
       }
       if (_searchCtrl.text.isNotEmpty) {
         final q = _searchCtrl.text.toLowerCase();
+        final matchesDocument = t.documents.any(
+          (d) =>
+              (d['name'] ?? '').toLowerCase().contains(q) ||
+              (d['fileName'] ?? '').toLowerCase().contains(q),
+        );
         if (!t.name.toLowerCase().contains(q) &&
             !t.phone.contains(q) &&
             !t.phone2.contains(q) &&
             !t.ksebNo.toLowerCase().contains(q) &&
-            !t.idProof.toLowerCase().contains(q)) {
+            !t.idProof.toLowerCase().contains(q) &&
+            !matchesDocument) {
           return false;
         }
       }
@@ -122,9 +129,9 @@ class _TenantsScreenState extends State<TenantsScreen> {
         .length;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Tenants'),
-        actions: const [AccountMenuButton(), SizedBox(width: 6)],
+      appBar: const AppHeaderBar(
+        title: 'Tenants',
+        showAccount: true,
       ),
       body: p.loading && p.tenants.isEmpty
           ? const TenantsSkeleton()
@@ -781,144 +788,32 @@ class _TenantsScreenState extends State<TenantsScreen> {
           Row(
             children: [
               Expanded(
-                child: SizedBox(
-                  height: 40,
-                  child: TextField(
-                    controller: _searchCtrl,
-                    style: const TextStyle(fontSize: 13.5),
-                    decoration: InputDecoration(
-                      hintText: 'Search name, phone or ID proof',
-                      isDense: true,
-                      prefixIcon: const Icon(Icons.search, size: 19),
-                      prefixIconConstraints: const BoxConstraints(
-                        minWidth: 36,
-                        minHeight: 36,
-                      ),
-                      suffixIcon: _searchCtrl.text.isNotEmpty
-                          ? IconButton(
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 32,
-                                minHeight: 32,
-                              ),
-                              icon: const Icon(Icons.clear, size: 17),
-                              onPressed: () {
-                                _searchCtrl.clear();
-                                setState(() {});
-                              },
-                            )
-                          : null,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                    ),
-                    onChanged: (_) => setState(() {}),
-                  ),
+                child: AppSearchField(
+                  controller: _searchCtrl,
+                  hintText: 'Search name, phone or document',
+                  onChanged: (_) => setState(() {}),
+                  onClear: () => setState(() {}),
                 ),
               ),
-              const SizedBox(width: 8),
-              PopupMenuButton<String>(
+              const SizedBox(width: AppTheme.spaceSm),
+              AppSortButton<String>(
                 tooltip: 'Sort tenants',
                 initialValue: _sortBy,
+                active: _sortBy != 'name',
+                label: _sortLabel,
+                showLabel: showSortLabel,
                 onSelected: (v) => setState(() => _sortBy = v),
                 itemBuilder: (_) => const [
                   PopupMenuItem(value: 'name', child: Text('Name')),
                   PopupMenuItem(value: 'building', child: Text('Property')),
                   PopupMenuItem(value: 'moved_out', child: Text('Status')),
                 ],
-                child: Container(
-                  height: 40,
-                  padding: EdgeInsets.symmetric(
-                    horizontal: showSortLabel ? 10 : 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _sortBy != 'name'
-                        ? AppTheme.lavender
-                        : AppTheme.cardBg,
-                    borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                    border: Border.all(
-                      color: _sortBy != 'name'
-                          ? AppTheme.lavenderBorder
-                          : AppTheme.border,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.sort_rounded,
-                        size: 18,
-                        color: AppTheme.primaryDark,
-                      ),
-                      if (showSortLabel) ...[
-                        const SizedBox(width: 5),
-                        Text(
-                          _sortLabel,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.primaryDark,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
               ),
-              const SizedBox(width: 8),
-              Tooltip(
-                message: 'Filter tenants',
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                  onTap: () => _showFilterSheet(p),
-                  child: Container(
-                    height: 40,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: filterCount > 0 ? AppTheme.lavender : AppTheme.cardBg,
-                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                      border: Border.all(
-                        color: filterCount > 0
-                            ? AppTheme.primary
-                            : AppTheme.border,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.tune_rounded,
-                          size: 18,
-                          color: filterCount > 0
-                              ? AppTheme.primary
-                              : AppTheme.primaryDark,
-                        ),
-                        if (filterCount > 0) ...[
-                          const SizedBox(width: 4),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.primary,
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                            child: Text(
-                              '$filterCount',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
+              const SizedBox(width: AppTheme.spaceSm),
+              AppFilterButton(
+                tooltip: 'Filter tenants',
+                activeCount: filterCount,
+                onPressed: () => _showFilterSheet(p),
               ),
             ],
           ),

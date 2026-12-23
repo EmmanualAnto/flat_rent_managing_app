@@ -288,9 +288,9 @@ void main() {
         find.widgetWithText(TextFormField, 'Permanent Address (optional)'),
         '42 MG Road, Kochi',
       );
-      await tester.enterText(
+      expect(
         find.widgetWithText(TextFormField, 'ID Proof Details (optional)'),
-        'Aadhaar 4321-8765-0001',
+        findsNothing,
       );
 
       final leaseRentField = find.widgetWithText(
@@ -321,7 +321,7 @@ void main() {
       expect(savedTenant.phone2, '+919876500099');
       expect(savedTenant.ksebNo, 'KSEB-998811');
       expect(savedTenant.address, '42 MG Road, Kochi');
-      expect(savedTenant.idProof, 'Aadhaar 4321-8765-0001');
+      expect(savedTenant.idProof, activeTenant.idProof);
 
       final activeAfter = app
           .getLeasesByTenant(activeTenant.id!)

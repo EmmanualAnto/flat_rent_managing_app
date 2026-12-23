@@ -70,11 +70,13 @@ class Tenant {
   final List<Map<String, String>> documents;
   final List<Map<String, dynamic>> amenities;
   final List<dynamic>? leases;
+  final String? updatedAt;
 
-  Tenant({this.id, required this.name, required this.phone, this.phone2 = '', this.ksebNo = '', this.address = '', this.idProof = '', this.documents = const [], this.amenities = const [], this.leases});
+  Tenant({this.id, required this.name, required this.phone, this.phone2 = '', this.ksebNo = '', this.address = '', this.idProof = '', this.documents = const [], this.amenities = const [], this.leases, this.updatedAt});
 
   Map<String, dynamic> toMap() => {
     if (id != null) 'id': id, 'name': name, 'phone': phone, 'phone2': phone2, 'ksebNo': ksebNo, 'address': address, 'idProof': idProof, 'documents': documents, 'amenities': amenities,
+    if (updatedAt != null) 'updatedAt': updatedAt,
   };
 
   factory Tenant.fromMap(Map<String, dynamic> m) => Tenant(
@@ -86,6 +88,7 @@ class Tenant {
     documents: (m['documents'] as List<dynamic>?)?.map((e) => Map<String, String>.from(e as Map)).toList() ?? [],
     amenities: (m['amenities'] as List<dynamic>?)?.map((e) => Map<String, dynamic>.from(e as Map)).toList() ?? [],
     leases: m['leases'] as List<dynamic>?,
+    updatedAt: m['updatedAt'] as String?,
   );
 }
 
@@ -105,6 +108,7 @@ class Lease {
   final String? flatNumber;
   final String? buildingName;
   final int? buildingId;
+  final String? updatedAt;
 
   final List<RentChange> changes;
   DateTime get startMonth => rentalMonth(DateTime.parse(leaseStart));
@@ -140,6 +144,7 @@ class Lease {
     this.flatNumber,
     this.buildingName,
     this.buildingId,
+    this.updatedAt,
   });
 
   Map<String, dynamic> toMap() => {
@@ -152,6 +157,7 @@ class Lease {
     if (flatNumber != null) 'flatNumber': flatNumber,
     if (buildingName != null) 'buildingName': buildingName,
     if (buildingId != null) 'buildingId': buildingId,
+    if (updatedAt != null) 'updatedAt': updatedAt,
   };
 
   factory Lease.fromMap(Map<String, dynamic> m) => Lease(
@@ -166,6 +172,7 @@ class Lease {
     tenantAddress: m['tenantAddress'] as String?,
     flatNumber: m['flatNumber'] as String?, buildingName: m['buildingName'] as String?,
     buildingId: m['buildingId'] as int?,
+    updatedAt: m['updatedAt'] as String?,
   );
 
   Lease copyWith({
@@ -185,6 +192,7 @@ class Lease {
     String? flatNumber,
     String? buildingName,
     int? buildingId,
+    String? updatedAt,
   }) => Lease(
     changes: changes??this.changes,
     id: id ?? this.id,
@@ -202,6 +210,7 @@ class Lease {
     flatNumber: flatNumber ?? this.flatNumber,
     buildingName: buildingName ?? this.buildingName,
     buildingId: buildingId ?? this.buildingId,
+    updatedAt: updatedAt ?? this.updatedAt,
   );
 }
 

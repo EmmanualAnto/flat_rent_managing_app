@@ -26,22 +26,23 @@ class AccountMenuButton extends StatelessWidget {
       tooltip: 'Account',
       onPressed: () => showAccountSheet(context, onManageUsers: onManageUsers),
       icon: Container(
-        width: 34,
-        height: 34,
+        width: 32,
+        height: 32,
         decoration: BoxDecoration(
           color: AppTheme.lavender,
           shape: BoxShape.circle,
           border: Border.all(
-            color: AppTheme.primary.withValues(alpha: 0.25),
+            color: AppTheme.lavenderBorder,
           ),
         ),
         child: Center(
           child: Text(
             initial,
             style: const TextStyle(
-              fontSize: 13,
+              fontSize: 12.5,
               fontWeight: FontWeight.w700,
               color: AppTheme.primaryDark,
+              height: 1,
             ),
           ),
         ),

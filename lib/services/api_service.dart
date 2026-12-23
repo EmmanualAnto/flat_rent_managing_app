@@ -185,18 +185,8 @@ class ApiService {
     map.remove('buildingName');
     map.remove('tenant');
     map['user_id'] = _requireUserId();
-    Map<String, dynamic> m;
-    try {
-      final res = await _client.from('flats').insert(map).select('*, buildings("buildingName")').single();
-      m = Map<String, dynamic>.from(res);
-      if (m['buildings'] is Map) {
-        m['buildingName'] = m['buildings']['buildingName'];
-      }
-    } catch (_) {
-      final res = await _client.from('flats').insert(map).select().single();
-      m = Map<String, dynamic>.from(res);
-    }
-    final created = Flat.fromMap(m);
+    final res = await _client.from('flats').insert(map).select().single();
+    final created = Flat.fromMap(Map<String, dynamic>.from(res));
     return Flat(
       id: created.id,
       buildingId: created.buildingId,
@@ -220,18 +210,8 @@ class ApiService {
     map.remove('buildingName');
     map.remove('tenant');
     map['updatedAt'] = DateTime.now().toIso8601String();
-    Map<String, dynamic> m;
-    try {
-      final res = await _client.from('flats').update(map).eq('id', f.id!).select('*, buildings("buildingName")').single();
-      m = Map<String, dynamic>.from(res);
-      if (m['buildings'] is Map) {
-        m['buildingName'] = m['buildings']['buildingName'];
-      }
-    } catch (_) {
-      final res = await _client.from('flats').update(map).eq('id', f.id!).select().single();
-      m = Map<String, dynamic>.from(res);
-    }
-    final updated = Flat.fromMap(m);
+    final res = await _client.from('flats').update(map).eq('id', f.id!).select().single();
+    final updated = Flat.fromMap(Map<String, dynamic>.from(res));
     return Flat(
       id: updated.id,
       buildingId: updated.buildingId,
@@ -249,9 +229,88 @@ class ApiService {
   }
 
   // --- Tenants ---
+  /// Retrieves all tenants for the signed-in account using metadata-only
+  /// document projection (`list_tenants_metadata` RPC), avoiding downloading
+  /// base64 attachment contents during ordinary startup/list/sync requests.
+  /// Falls back to direct table select only if the RPC is not yet installed.
   Future<List<Tenant>> getTenants() async {
-    final data = await _client.from('tenants').select().order('id');
-    return (data as List).map((e) => Tenant.fromMap(Map<String, dynamic>.from(e))).toList();
+    SupabaseConfig.reapplyToken();
+    try {
+      final data = await _client.rpc('list_tenants_metadata');
+      return (data as List)
+          .map((e) => Tenant.fromMap(Map<String, dynamic>.from(e as Map)))
+          .toList();
+    } on PostgrestException catch (e) {
+      if (e.code != 'PGRST202') rethrow;
+      final data = await _client.from('tenants').select().order('id');
+      return (data as List)
+          .map((e) => Tenant.fromMap(Map<String, dynamic>.from(e)))
+          .toList();
+    }
+  }
+
+  /// Fetches the full content of a single tenant document on demand.
+  Future<Map<String, String>> getTenantDocument({
+    required int tenantId,
+    String? docId,
+    int? docIndex,
+  }) async {
+    SupabaseConfig.reapplyToken();
+    final res = await _client.rpc(
+      'get_tenant_document',
+      params: {
+        'p_tenant_id': tenantId,
+        'p_doc_id': docId,
+        'p_doc_index': docIndex,
+      },
+    );
+    if (res is! Map) {
+      throw const FormatException('Unexpected get_tenant_document response');
+    }
+    return Map<String, String>.from(
+      res.map((k, v) => MapEntry(k.toString(), (v ?? '').toString())),
+    );
+  }
+
+  /// Appends new document(s) to a tenant without re-uploading existing attachments.
+  /// Supplying [requestKey] enables idempotent lost-response retry recovery.
+  Future<Tenant> addTenantDocuments({
+    required int tenantId,
+    required List<Map<String, String>> documents,
+    required String expectedTenantUpdatedAt,
+    String? requestKey,
+  }) async {
+    SupabaseConfig.reapplyToken();
+    final res = await _client.rpc(
+      'add_tenant_documents',
+      params: {
+        'p_tenant_id': tenantId,
+        'p_documents': documents,
+        'p_expected_tenant_updated_at': expectedTenantUpdatedAt,
+        'p_request_key': requestKey,
+      },
+    );
+    return Tenant.fromMap(Map<String, dynamic>.from(res as Map));
+  }
+
+  /// Removes a single document from a tenant without downloading/re-uploading others.
+  Future<Tenant> deleteTenantDocument({
+    required int tenantId,
+    String? docId,
+    int? docIndex,
+    required String expectedTenantUpdatedAt,
+  }) async {
+    SupabaseConfig.reapplyToken();
+    final res = await _client.rpc(
+      'delete_tenant_document',
+      params: {
+        'p_tenant_id': tenantId,
+        'p_doc_id': docId,
+        'p_expected_tenant_updated_at': expectedTenantUpdatedAt,
+        'p_doc_index': docIndex,
+      },
+    );
+    return Tenant.fromMap(Map<String, dynamic>.from(res as Map));
   }
 
   Future<Tenant> getTenant(int id) async {
@@ -275,6 +334,8 @@ class ApiService {
     final map = t.toMap();
     map.remove('id');
     map.remove('leases');
+    // Never overwrite stored document attachments through a direct table update.
+    map.remove('documents');
     map['updatedAt'] = DateTime.now().toIso8601String();
     final res = await _client.from('tenants').update(map).eq('id', t.id!).select().single();
     return Tenant.fromMap(Map<String, dynamic>.from(res));
@@ -388,6 +449,7 @@ class ApiService {
   }
 
   Future<Lease> moveOut(int leaseId, String moveOutDate) async {
+    SupabaseConfig.reapplyToken();
     final res = await _client.from('leases').update({
       'moveOutDate': moveOutDate,
       'updatedAt': DateTime.now().toIso8601String(),
@@ -397,6 +459,107 @@ class ApiService {
 
   Future<void> deleteLease(int id) async {
     await _client.from('leases').delete().eq('id', id);
+  }
+
+  /// Atomic server-side Move In via `move_in_tenant` RPC.
+  Future<({Tenant tenant, Lease lease, Flat flat})> moveInTenant({
+    required String requestKey,
+    required Tenant tenant,
+    required Lease lease,
+  }) async {
+    SupabaseConfig.reapplyToken();
+    final res = await _client.rpc(
+      'move_in_tenant',
+      params: {
+        'p_request_key': requestKey,
+        'p_tenant': {
+          'name': tenant.name,
+          'phone': tenant.phone,
+          'phone2': tenant.phone2,
+          'ksebNo': tenant.ksebNo,
+          'address': tenant.address,
+          'idProof': tenant.idProof,
+          'documents': tenant.documents,
+          'amenities': tenant.amenities,
+        },
+        'p_lease': {
+          'flatId': lease.flatId,
+          'leaseStart': lease.leaseStart,
+          'leaseEnd': lease.leaseEnd,
+          'monthlyRent': lease.monthlyRent,
+          'advanceMonths': lease.advanceMonths,
+          'securityDeposit': lease.securityDeposit,
+        },
+      },
+    );
+    if (res is! Map) {
+      throw const FormatException('Unexpected move_in_tenant response shape');
+    }
+    final data = Map<String, dynamic>.from(res);
+    final createdTenant = Tenant.fromMap(
+      Map<String, dynamic>.from(data['tenant'] as Map),
+    );
+    final createdLease = Lease.fromMap(
+      Map<String, dynamic>.from(data['lease'] as Map),
+    );
+    final updatedFlat = Flat.fromMap(
+      Map<String, dynamic>.from(data['flat'] as Map),
+    );
+    return (tenant: createdTenant, lease: createdLease, flat: updatedFlat);
+  }
+
+  /// Atomic server-side tenant + lease edit via `update_tenant_and_lease` RPC.
+  /// When [includeDocuments] is false (ordinary profile/lease edits), `documents`
+  /// is omitted so existing stored attachment contents are preserved untouched.
+  Future<({Tenant tenant, Lease? lease})> updateTenantAndLease({
+    required Tenant tenant,
+    Lease? lease,
+    String? expectedTenantUpdatedAt,
+    String? expectedLeaseUpdatedAt,
+    bool includeDocuments = false,
+    List<String>? removedDocIds,
+  }) async {
+    if (tenant.id == null) {
+      throw StateError('Cannot update tenant without an id');
+    }
+    SupabaseConfig.reapplyToken();
+    final tenantPayload = <String, dynamic>{
+      'name': tenant.name,
+      'phone': tenant.phone,
+      'phone2': tenant.phone2,
+      'ksebNo': tenant.ksebNo,
+      'address': tenant.address,
+      'idProof': tenant.idProof,
+      'amenities': tenant.amenities,
+      if (includeDocuments) 'documents': tenant.documents,
+    };
+    final res = await _client.rpc(
+      'update_tenant_and_lease',
+      params: {
+        'p_tenant_id': tenant.id,
+        'p_tenant': tenantPayload,
+        'p_expected_tenant_updated_at': expectedTenantUpdatedAt,
+        'p_lease_id': lease?.id,
+        'p_lease': lease == null
+            ? null
+            : {
+                'leaseStart': lease.leaseStart,
+                'leaseEnd': lease.leaseEnd,
+                'advanceMonths': lease.advanceMonths,
+                'securityDeposit': lease.securityDeposit,
+              },
+        'p_expected_lease_updated_at': expectedLeaseUpdatedAt,
+        'p_removed_doc_ids': removedDocIds,
+      },
+    );
+    final data = Map<String, dynamic>.from(res as Map);
+    final savedTenant = Tenant.fromMap(
+      Map<String, dynamic>.from(data['tenant'] as Map),
+    );
+    final savedLease = data['lease'] == null
+        ? null
+        : Lease.fromMap(Map<String, dynamic>.from(data['lease'] as Map));
+    return (tenant: savedTenant, lease: savedLease);
   }
 
   // --- Payments ---
@@ -453,6 +616,7 @@ class ApiService {
     List<RentPayment> payments,
     List<RentPayment> batch,
   ) async {
+    SupabaseConfig.reapplyToken();
     final rows = await _client.rpc(
       'record_lease_payments',
       params: {..._expected(lease, payments), 'items': batch.map((p) => p.toMap()).toList()},
@@ -466,6 +630,7 @@ class ApiService {
     RentChange? old,
     RentChange? next,
   ) async {
+    SupabaseConfig.reapplyToken();
     final rows = await _client.rpc(
       'change_lease_rate',
       params: {
@@ -479,6 +644,7 @@ class ApiService {
   }
 
   Future<void> acknowledge(List<int> ids) async {
+    SupabaseConfig.reapplyToken();
     await _client.rpc('ack_lease_rates', params: {'ids': ids});
   }
 

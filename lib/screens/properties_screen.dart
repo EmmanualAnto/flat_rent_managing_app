@@ -4,8 +4,8 @@ import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
-import '../widgets/account_menu_button.dart';
 import '../widgets/app_fab.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/rent_collection_progress.dart';
 import '../widgets/screen_skeletons.dart';
@@ -20,9 +20,9 @@ class PropertiesScreen extends StatelessWidget {
     final p = context.watch<AppProvider>();
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Properties'),
-        actions: const [AccountMenuButton(), SizedBox(width: 6)],
+      appBar: const AppHeaderBar(
+        title: 'Properties',
+        showAccount: true,
       ),
       body: p.loading && p.buildings.isEmpty
           ? const PropertiesSkeleton()

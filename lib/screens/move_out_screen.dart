@@ -5,6 +5,7 @@ import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/loading_button.dart';
 
@@ -102,7 +103,7 @@ class _MoveOutScreenState extends State<MoveOutScreen> {
     if (_buildingId != null) occupiedFlats.retainWhere((f) => f.buildingId == _buildingId);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Move Out')),
+      appBar: const AppHeaderBar(title: 'Move Out'),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(

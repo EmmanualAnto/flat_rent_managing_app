@@ -6,6 +6,7 @@ import '../responsive.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/document_attachments.dart';
 import '../widgets/loading_button.dart';
@@ -29,7 +30,6 @@ class _MoveInScreenState extends State<MoveInScreen> {
   final _phone2Ctrl = TextEditingController();
   final _ksebCtrl = TextEditingController();
   final _addrCtrl = TextEditingController();
-  final _idProofCtrl = TextEditingController();
   List<Map<String, String>> _documents = [];
   final _leaseStartCtrl = TextEditingController();
   final _leaseEndCtrl = TextEditingController();
@@ -136,7 +136,6 @@ class _MoveInScreenState extends State<MoveInScreen> {
     _phone2Ctrl.dispose();
     _ksebCtrl.dispose();
     _addrCtrl.dispose();
-    _idProofCtrl.dispose();
     _leaseStartCtrl.dispose();
     _leaseEndCtrl.dispose();
     _advanceMonthsCtrl.dispose();
@@ -301,27 +300,25 @@ class _MoveInScreenState extends State<MoveInScreen> {
         phone2: normalizedPhone2,
         ksebNo: _ksebCtrl.text.trim(),
         address: _addrCtrl.text.trim(),
-        idProof: _idProofCtrl.text.trim(),
         documents: List<Map<String, String>>.from(_documents),
         amenities: _selectedAmenities,
       );
       final messenger = ScaffoldMessenger.of(context);
-      final created = await p.addTenant(tenant);
       final lease = Lease(
-        tenantId: created.id ?? 0,
+        tenantId: 0,
         flatId: _flatId!,
         leaseStart: DateFormatters.toStorageDate(_leaseStartCtrl.text.trim()),
         leaseEnd: DateFormatters.toStorageDate(_leaseEndCtrl.text.trim()),
         monthlyRent: rent,
         advanceMonths: advanceMonths,
         securityDeposit: securityDeposit,
-        tenantName: created.name,
-        tenantPhone: created.phone,
+        tenantName: tenant.name,
+        tenantPhone: tenant.phone,
         flatNumber: existingFlat?.flatNumber,
         buildingName: existingBld?.buildingName ?? existingFlat?.buildingName,
         buildingId: existingFlat?.buildingId,
       );
-      await p.createLease(lease);
+      await p.moveIn(tenant, lease);
       if (!mounted) return;
       Navigator.pop(context, true);
       messenger.showSnackBar(
@@ -334,11 +331,22 @@ class _MoveInScreenState extends State<MoveInScreen> {
           backgroundColor: p.isOnline ? AppTheme.success : AppTheme.warning,
         ),
       );
-    } catch (_) {
+    } on CrudFailure catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not complete move-in — please try again'),
+          SnackBar(
+            content: Text(e.message),
+            backgroundColor: AppTheme.danger,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Could not complete move-in (${e.runtimeType}). Please check your connection and try again.',
+            ),
             backgroundColor: AppTheme.danger,
           ),
         );
@@ -394,8 +402,8 @@ class _MoveInScreenState extends State<MoveInScreen> {
     }
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(_step == 0 ? 'Move In — Select Flat' : 'Move In — Details'),
+      appBar: AppHeaderBar(
+        title: _step == 0 ? 'Move In — Select Flat' : 'Move In — Details',
       ),
       body: SafeArea(
         top: false,
@@ -681,15 +689,6 @@ class _MoveInScreenState extends State<MoveInScreen> {
                 decoration: const InputDecoration(
                   labelText: 'Address (optional)',
                   prefixIcon: Icon(Icons.location_on),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _idProofCtrl,
-                textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(
-                  labelText: 'ID Proof (optional, e.g. Aadhaar, PAN)',
-                  prefixIcon: Icon(Icons.badge_outlined),
                 ),
               ),
             ],

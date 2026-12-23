@@ -50,11 +50,33 @@ class SupabaseConfig {
     return Supabase.instance.client;
   }
 
+  static String? _activeToken;
+  static int _epoch = 0;
+
+  /// Incremented every time the active session token changes. Fetches compare
+  /// it before and after a request so a snapshot that straddled an account
+  /// switch (and may have used another account's headers) is never applied.
+  static int get sessionEpoch => _epoch;
+
   /// Attaches [token] to every subsequent request, or clears it when null.
   static void useToken(String? token) {
+    final next = (token == null || token.isEmpty) ? null : token;
+    if (next != _activeToken) _epoch++;
+    _activeToken = next;
     if (AppConfig.isDemoMode || !_initialized) return;
-    client.headers = (token == null || token.isEmpty)
+    client.headers = _activeToken == null
         ? const <String, String>{}
-        : <String, String>{tokenHeader: token};
+        : <String, String>{tokenHeader: _activeToken!};
+  }
+
+  /// Re-applies the active session token right before authenticated reads.
+  ///
+  /// Row level security answers requests without a valid token with HTTP 200
+  /// and an empty list (not an error), so a missing header would otherwise be
+  /// indistinguishable from a genuinely empty account.
+  static void reapplyToken() {
+    if (AppConfig.isDemoMode || !_initialized || _activeToken == null) return;
+    final current = client.headers[tokenHeader];
+    if (current != _activeToken) useToken(_activeToken);
   }
 }

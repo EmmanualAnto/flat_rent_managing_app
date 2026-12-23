@@ -6,6 +6,7 @@ import '../responsive.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../widgets/app_fab.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/loading_button.dart';
 import '../widgets/rent_collection_progress.dart';
@@ -29,11 +30,12 @@ class BuildingDetailsScreen extends StatelessWidget {
     final progress = p.buildingCollectionProgress(current.id!);
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(current.buildingName),
+      appBar: AppHeaderBar(
+        title: current.buildingName,
         actions: [
           PopupMenuButton<String>(
             tooltip: 'Building options',
+            icon: const Icon(Icons.more_vert_rounded),
             onSelected: (v) {
               if (v == 'edit') {
                 Navigator.push(

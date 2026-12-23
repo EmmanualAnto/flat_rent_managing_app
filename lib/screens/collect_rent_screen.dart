@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
@@ -8,6 +9,7 @@ import '../theme.dart';
 import '../responsive.dart';
 import '../utils/date_formatters.dart';
 import '../utils/rent_calculator.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/loading_button.dart';
 import '../widgets/rent_receipt_widget.dart';
@@ -344,7 +346,8 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
         .where((pmt) => pmt.leaseId == lease.id)
         .toList();
     // Move-in advance rent and money received before the lease began are opening credit.
-    double carryForward = RentCalculator.openingAdvanceCredit(lease) +
+    double carryForward =
+        RentCalculator.openingAdvanceCredit(lease) +
         leasePayments
             .where(
               (pmt) =>
@@ -785,7 +788,20 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
         } on PaymentReview {
           _review(p);
           return;
-        } catch (_) {
+        } on CrudFailure catch (e) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(e.message),
+                backgroundColor: AppTheme.danger,
+              ),
+            );
+          }
+          return;
+        } catch (e) {
+          if (kDebugMode) {
+            debugPrint('[collectRent] stage=ui_err type=${e.runtimeType}');
+          }
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
@@ -848,12 +864,18 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
       ),
     );
 
+    final receiptSw = Stopwatch()..start();
     try {
       await ReceiptService.showReceiptDialog(
         context,
         data: receiptData,
         isOnline: p.isOnline,
       );
+      if (kDebugMode) {
+        debugPrint(
+          '[collectRent] stage=receipt_dialog_closed ms=${receiptSw.elapsedMilliseconds}',
+        );
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -914,7 +936,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
                 enteredDiscountRaw > maxDiscountAllowed));
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Collect Rent')),
+      appBar: const AppHeaderBar(title: 'Collect Rent'),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(

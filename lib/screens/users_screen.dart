@@ -8,8 +8,8 @@ import '../services/api_service.dart';
 import '../services/data_store.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
-import '../widgets/account_menu_button.dart';
 import '../widgets/app_fab.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/loading_button.dart';
 import '../widgets/screen_skeletons.dart';
@@ -424,16 +424,15 @@ class _UsersScreenState extends State<UsersScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Users'),
+      appBar: AppHeaderBar(
+        title: 'Users',
+        showAccount: true,
         actions: [
           IconButton(
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded),
             tooltip: 'Refresh',
             onPressed: _load,
           ),
-          const AccountMenuButton(),
-          const SizedBox(width: 4),
         ],
       ),
       floatingActionButton: AppFab(

@@ -4,6 +4,7 @@ import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/loading_button.dart';
 
 class AddEditFlatScreen extends StatefulWidget {
@@ -98,7 +99,7 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
         ? (p.getBuilding(_buildingId!)?.buildingName ?? widget.flat?.buildingName ?? 'Unknown')
         : (widget.flat?.buildingName ?? 'Unknown');
     return Scaffold(
-      appBar: AppBar(title: Text(editing ? 'Edit Flat' : 'Add Flat')),
+      appBar: AppHeaderBar(title: editing ? 'Edit Flat' : 'Add Flat'),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(

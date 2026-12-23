@@ -10,6 +10,7 @@ import 'supabase_config.dart';
 import 'theme.dart';
 import 'utils/web_splash_bridge.dart';
 import 'widgets/exit_confirmation_scope.dart';
+import 'widgets/connection_error_screen.dart';
 import 'widgets/motion_splash_screen.dart';
 import 'widgets/screen_skeletons.dart';
 
@@ -159,6 +160,14 @@ class _RootGateState extends State<RootGate> {
         });
       }
     } else if (!auth.restoring && !auth.isLoggedIn) {
+      if (_preboundSessionKey != null) {
+        // Signed out: drop the previous account's in-memory records and
+        // ignore any response still in flight for that account.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          context.read<AppProvider>().unbindSession();
+        });
+      }
       _preboundSessionKey = null;
     }
 
@@ -191,6 +200,13 @@ class _RootGateState extends State<RootGate> {
           : const StartupLoadingScreen(key: ValueKey('startup_loading'));
     } else if (auth.isLoggedIn) {
       child = const MainShell(key: ValueKey('main_shell'));
+    } else if (auth.connectionFailed) {
+      child = ConnectionErrorScreen(
+        key: const ValueKey('connection_error'),
+        onRetry: () => context.read<AuthProvider>().restore(),
+        onUseDifferentAccount: () =>
+            context.read<AuthProvider>().discardSavedSession(),
+      );
     } else {
       child = const LoginScreen(key: ValueKey('login_screen'));
     }

@@ -8,6 +8,7 @@ import '../services/receipt_service.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/document_attachments.dart';
 import '../widgets/edit_tenant_dialog.dart';
 import '../widgets/loading_button.dart';
@@ -25,14 +26,14 @@ class TenantDetailsScreen extends StatelessWidget {
     final t = p.getTenant(tenantId);
     if (t == null) {
       if (p.loading) {
-        return Scaffold(
-          appBar: AppBar(title: const Text('Tenant Details')),
-          body: const TenantDetailsSkeleton(),
+        return const Scaffold(
+          appBar: AppHeaderBar(title: 'Tenant Details'),
+          body: TenantDetailsSkeleton(),
         );
       }
-      return Scaffold(
-        appBar: AppBar(title: const Text('Tenant')),
-        body: const Center(child: Text('Tenant not found')),
+      return const Scaffold(
+        appBar: AppHeaderBar(title: 'Tenant'),
+        body: Center(child: Text('Tenant not found')),
       );
     }
 
@@ -71,8 +72,8 @@ class TenantDetailsScreen extends StatelessWidget {
         : (leases.isNotEmpty ? 'Moved Out' : 'No Lease');
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(t.name.isNotEmpty ? t.name : 'Tenant Details'),
+      appBar: AppHeaderBar(
+        title: t.name.isNotEmpty ? t.name : 'Tenant Details',
         actions: [
           IconButton(
             icon: const Icon(Icons.edit_outlined),
@@ -81,6 +82,7 @@ class TenantDetailsScreen extends StatelessWidget {
           ),
           PopupMenuButton<String>(
             tooltip: 'More options',
+            icon: const Icon(Icons.more_vert_rounded),
             onSelected: (v) {
               if (v == 'delete') _deleteTenant(context, t, p);
             },
@@ -240,7 +242,6 @@ class TenantDetailsScreen extends StatelessWidget {
                               _phoneRow(context, 'Alternate Phone', t.phone2),
                             if (t.ksebNo.isNotEmpty) _row('KSEB Consumer No', t.ksebNo),
                             if (t.address.isNotEmpty) _row('Address', t.address),
-                            if (t.idProof.isNotEmpty) _row('ID Proof', t.idProof),
                           ],
                         ),
                         if (activeLease != null) ..._buildLeaseSection(context, t, activeLease),
@@ -788,8 +789,50 @@ class _DocumentSection extends StatelessWidget {
       decoration: AppTheme.cardDecoration(radius: AppTheme.radiusLg),
       padding: const EdgeInsets.all(16),
       child: DocumentsEditor(
+        tenantId: tenant.id,
         documents: tenant.documents,
         emptyText: 'No documents attached. Add ID proof, agreement or photos.',
+        onAddDocuments: tenant.id == null
+            ? null
+            : (added) async {
+                final p = context.read<AppProvider>();
+                await p.addTenantDocuments(
+                  tenant.id!,
+                  added,
+                  expectedTenantUpdatedAt: tenant.updatedAt,
+                );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        p.isOnline ? 'Documents updated' : 'Documents saved locally',
+                      ),
+                      backgroundColor: p.isOnline ? AppTheme.success : AppTheme.warning,
+                    ),
+                  );
+                }
+              },
+        onRemoveDocument: tenant.id == null
+            ? null
+            : (doc, index) async {
+                final p = context.read<AppProvider>();
+                await p.deleteTenantDocument(
+                  tenant.id!,
+                  doc,
+                  docIndex: index,
+                  expectedTenantUpdatedAt: tenant.updatedAt,
+                );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        p.isOnline ? 'Document removed' : 'Document removed locally',
+                      ),
+                      backgroundColor: p.isOnline ? AppTheme.success : AppTheme.warning,
+                    ),
+                  );
+                }
+              },
         onChanged: (docs) async {
           final updated = Tenant(
             id: tenant.id,
@@ -801,6 +844,7 @@ class _DocumentSection extends StatelessWidget {
             idProof: tenant.idProof,
             documents: docs,
             amenities: tenant.amenities,
+            updatedAt: tenant.updatedAt,
           );
           final p = context.read<AppProvider>();
           await p.updateTenant(updated);

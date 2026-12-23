@@ -9,8 +9,9 @@ import '../theme.dart';
 import '../responsive.dart';
 import '../utils/date_formatters.dart';
 import '../utils/rent_calculator.dart';
-import '../widgets/account_menu_button.dart';
+import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
+import '../widgets/app_search_field.dart';
 import '../widgets/rent_receipt_widget.dart';
 import '../widgets/screen_skeletons.dart';
 
@@ -457,19 +458,19 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    TextFormField(
-                      key:ValueKey(resetKey), initialValue:tempSearch,
-                      decoration: InputDecoration(
-                        labelText: 'Search flat or tenant',
-                        prefixIcon: const Icon(Icons.search, size: 19),
-                        suffixIcon: tempSearch.isNotEmpty
-                            ? IconButton(
-                                icon: const Icon(Icons.clear, size: 17),
-                                onPressed: () => setDlg(() {tempSearch='';resetKey++;}),
-                              )
-                            : null,
-                      ),
-                      onChanged: (v) => setDlg(() {tempSearch=v;}),
+                    AppSearchField(
+                      key: ValueKey(resetKey),
+                      initialValue: tempSearch,
+                      hintText: 'Search flat or tenant',
+                      showClear: tempSearch.isNotEmpty,
+                      fillColor: AppTheme.inputFill,
+                      onChanged: (v) => setDlg(() {
+                        tempSearch = v;
+                      }),
+                      onClear: () => setDlg(() {
+                        tempSearch = '';
+                        resetKey++;
+                      }),
                     ),
                     const SizedBox(height: 14),
                     const Text(
@@ -575,37 +576,42 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 child: InkWell(
                   borderRadius: BorderRadius.circular(AppTheme.radiusMd),
                   onTap: _showPeriodPicker,
-                  child: Container(
-                    height: 38,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: AppTheme.inputFill,
-                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                      border: Border.all(color: AppTheme.border),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minHeight: AppTheme.controlHeight,
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.event_outlined,
-                          size: 16,
-                          color: AppTheme.primaryDark,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          periodText,
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.inputFill,
+                        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                        border: Border.all(color: AppTheme.border),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.event_outlined,
+                            size: AppTheme.iconSm,
                             color: AppTheme.primaryDark,
                           ),
-                        ),
-                        const Icon(
-                          Icons.arrow_drop_down,
-                          size: 16,
-                          color: AppTheme.textSecondary,
-                        ),
-                      ],
+                          const SizedBox(width: 5),
+                          Text(
+                            periodText,
+                            style: AppTheme.labelStyle(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const Icon(
+                            Icons.arrow_drop_down,
+                            size: AppTheme.iconSm,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -634,102 +640,61 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         child: Text(b.buildingName),
                       ),
                   ],
-                  child: Container(
-                    height: 38,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: _buildingId != null
-                          ? AppTheme.lavender
-                          : AppTheme.inputFill,
-                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                      border: Border.all(
-                        color: _buildingId != null
-                            ? AppTheme.lavenderBorder
-                            : AppTheme.border,
-                      ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minHeight: AppTheme.controlHeight,
                     ),
-                    child: Row(
-                      children: [
-                        if(MediaQuery.sizeOf(context).width>=380)const Icon(
-                          Icons.business_outlined,
-                          size: 16,
-                          color: AppTheme.primaryDark,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _buildingId != null
+                            ? AppTheme.lavender
+                            : AppTheme.inputFill,
+                        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                        border: Border.all(
+                          color: _buildingId != null
+                              ? AppTheme.lavenderBorder
+                              : AppTheme.border,
                         ),
-                        if(MediaQuery.sizeOf(context).width>=380) const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            bName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
+                      ),
+                      child: Row(
+                        children: [
+                          if (MediaQuery.sizeOf(context).width >= 380)
+                            const Icon(
+                              Icons.business_outlined,
+                              size: AppTheme.iconSm,
                               color: AppTheme.primaryDark,
                             ),
+                          if (MediaQuery.sizeOf(context).width >= 380)
+                            const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              bName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTheme.labelStyle(),
+                            ),
                           ),
-                        ),
-                        const Icon(
-                          Icons.arrow_drop_down,
-                          size: 16,
-                          color: AppTheme.textSecondary,
-                        ),
-                      ],
+                          const Icon(
+                            Icons.arrow_drop_down,
+                            size: AppTheme.iconSm,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              // Filter panel button with active count badge
-              Tooltip(
-                message: 'Filter report',
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                  onTap: _showFilterPanel,
-                  child: Container(
-                    height: 38,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: filterCount > 0 ? AppTheme.lavender : AppTheme.inputFill,
-                      borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                      border: Border.all(
-                        color: filterCount > 0 ? AppTheme.primary : AppTheme.border,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.tune_rounded,
-                          size: 18,
-                          color: filterCount > 0
-                              ? AppTheme.primary
-                              : AppTheme.primaryDark,
-                        ),
-                        if (filterCount > 0) ...[
-                          const SizedBox(width: 4),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.primary,
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                            child: Text(
-                              '$filterCount',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
+              const SizedBox(width: AppTheme.spaceSm),
+              AppFilterButton(
+                tooltip: 'Filter report',
+                activeCount: filterCount,
+                idleBackground: AppTheme.inputFill,
+                onPressed: _showFilterPanel,
               ),
             ],
           ),
@@ -802,8 +767,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
         !isInitialLoading && p.error != null && p.flats.isEmpty && _reportData.isEmpty;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Reports'),
+      appBar: AppHeaderBar(
+        title: 'Reports',
+        showAccount: true,
         actions: [
           if (_reportData.isNotEmpty)
             PopupMenuButton<String>(
@@ -820,7 +786,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.download_outlined),
+                  : const Icon(Icons.download_rounded),
               tooltip: _exportingLabel ?? 'Export Report',
               onSelected: (v) {
                 switch (v) {
@@ -841,8 +807,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 PopupMenuItem(value: 'csv', child: ListTile(leading: Icon(Icons.text_snippet), title: Text('Export CSV'), dense: true)),
               ],
             ),
-          const AccountMenuButton(),
-          const SizedBox(width: 6),
         ],
       ),
       body: R.constrain(context, child: Column(children: [

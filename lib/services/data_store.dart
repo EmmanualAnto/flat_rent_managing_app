@@ -21,8 +21,24 @@ class DataStore {
   bool _demoSeeded = false;
   String _namespace = 'default';
   int _namespaceVersion = 0;
+  int _lastMirroredVersion = 0;
   SharedPreferences? _prefs;
   Future<void>? _persistQueue;
+  final Set<String> _dirtyKeys = <String>{};
+
+  /// Monotonic token incremented whenever the active account/namespace changes.
+  int get namespaceVersion => _namespaceVersion;
+
+  static const Set<String> allTables = {
+    'buildings',
+    'flats',
+    'tenants',
+    'leases',
+    'payments',
+    'pendingOps',
+    'amenitiesCatalog',
+    'meta',
+  };
 
   static const String _demoUsersKey = 'demo_users';
   static const String _demoUserSeqKey = 'demo_user_seq';
@@ -47,7 +63,8 @@ class DataStore {
     _demoSeeded = false;
     _prefsOk = true;
     _namespaceVersion++;
-    _prefs=null; _persistQueue=null;
+    _lastMirroredVersion = 0;
+    _prefs=null; _persistQueue=null; _dirtyKeys.clear();
   }
 
   Future<void> _ensureLoaded() async {
@@ -82,8 +99,9 @@ class DataStore {
     return (jsonDecode(json) as List).cast<Map<String, dynamic>>();
   }
 
-  Future<void> _persist() async {
+  Future<void> _persist([Set<String>? dirty]) async {
     if (!_prefsOk) throw StateError('Storage unavailable');
+    _dirtyKeys.addAll(dirty ?? allTables);
     // Chain writes so overlapping saves don't race each other.
     final ns = _namespace;
     final version = _namespaceVersion;
@@ -99,28 +117,71 @@ class DataStore {
     return next;
   }
 
+  /// Strips base64 `data` from tenant documents when persisting live-mode cache
+  /// so local storage never retains multi-MB sensitive attachments.
+  static Map<String, dynamic> _tenantCacheMap(Tenant t) {
+    final map = t.toMap();
+    if (AppConfig.isDemoMode) return map;
+    map['documents'] = t.documents.map((d) {
+      final rawData = d['data'] ?? '';
+      final hasData = rawData.isNotEmpty
+          ? 'true'
+          : (d['hasData'] ?? 'false');
+      var size = d['size'] ?? '';
+      if (size.isEmpty && rawData.isNotEmpty) {
+        final pad = rawData.endsWith('==') ? 2 : (rawData.endsWith('=') ? 1 : 0);
+        size = '${(((rawData.length * 3) ~/ 4) - pad).clamp(0, 1 << 30)}';
+      }
+      return <String, String>{
+        if ((d['id'] ?? '').isNotEmpty) 'id': d['id']!,
+        'name': d['name'] ?? '',
+        'fileName': d['fileName'] ?? '',
+        'type': d['type'] ?? '',
+        'mime': d['mime'] ?? '',
+        if (size.isNotEmpty) 'size': size,
+        'hasData': hasData,
+      };
+    }).toList();
+    return map;
+  }
+
   Future<void> _writeNow(String ns, int version) async {
     if (!_prefsOk || ns != _namespace || version != _namespaceVersion) return;
+    final dirty = Set<String>.from(_dirtyKeys);
+    _dirtyKeys.clear();
+    if (dirty.isEmpty) return;
     try {
       final prefs = _prefs ??= await SharedPreferences.getInstance();
-      // Write all keys in one parallel batch instead of one await per key.
-      final writes = await Future.wait<Object?>([
-        prefs.setString(_k('buildings'), jsonEncode(_buildings.map((b) => b.toMap()).toList())),
-        prefs.setString(_k('flats'), jsonEncode(_flats.map((f) => f.toMap()).toList())),
-        prefs.setString(_k('tenants'), jsonEncode(_tenants.map((t) => t.toMap()).toList())),
-        prefs.setString(_k('leases'), jsonEncode(_leases.map((l) => l.toMap()).toList())),
-        prefs.setString(_k('payments'), jsonEncode(_payments.map((p) => p.toMap()).toList())),
-        prefs.setString(_k('pendingOps'), jsonEncode(_pendingOps)),
-        prefs.setString(_k('amenitiesCatalog'), jsonEncode(_amenitiesCatalog)),
-        prefs.setBool(_k('demoSeeded'), _demoSeeded),
-        prefs.setInt(_k('bSeq'), _bSeq),
-        prefs.setInt(_k('fSeq'), _fSeq),
-        prefs.setInt(_k('tSeq'), _tSeq),
-        prefs.setInt(_k('lSeq'), _lSeq),
-        prefs.setInt(_k('pSeq'), _pSeq),
-      ]);
+      // Serialize and write only the tables that actually changed so mutating
+      // a building/flat/lease/payment never re-encodes tenant base64 docs.
+      final futures = <Future<Object?>>[
+        if (dirty.contains('buildings'))
+          prefs.setString(_k('buildings'), jsonEncode(_buildings.map((b) => b.toMap()).toList())),
+        if (dirty.contains('flats'))
+          prefs.setString(_k('flats'), jsonEncode(_flats.map((f) => f.toMap()).toList())),
+        if (dirty.contains('tenants'))
+          prefs.setString(_k('tenants'), jsonEncode(_tenants.map(_tenantCacheMap).toList())),
+        if (dirty.contains('leases'))
+          prefs.setString(_k('leases'), jsonEncode(_leases.map((l) => l.toMap()).toList())),
+        if (dirty.contains('payments'))
+          prefs.setString(_k('payments'), jsonEncode(_payments.map((p) => p.toMap()).toList())),
+        if (dirty.contains('pendingOps'))
+          prefs.setString(_k('pendingOps'), jsonEncode(_pendingOps)),
+        if (dirty.contains('amenitiesCatalog'))
+          prefs.setString(_k('amenitiesCatalog'), jsonEncode(_amenitiesCatalog)),
+        if (dirty.contains('meta')) ...[
+          prefs.setBool(_k('demoSeeded'), _demoSeeded),
+          prefs.setInt(_k('bSeq'), _bSeq),
+          prefs.setInt(_k('fSeq'), _fSeq),
+          prefs.setInt(_k('tSeq'), _tSeq),
+          prefs.setInt(_k('lSeq'), _lSeq),
+          prefs.setInt(_k('pSeq'), _pSeq),
+        ],
+      ];
+      final writes = await Future.wait<Object?>(futures);
       if (writes.contains(false)) throw StateError('Could not save local data');
     } catch (_) {
+      _dirtyKeys.addAll(dirty);
       _loaded = false;
       rethrow;
     }
@@ -255,7 +316,44 @@ class DataStore {
 
   Future<List<Map<String, dynamic>>> getPendingOps() async { await _ensureLoaded(); return List.unmodifiable(_pendingOps); }
 
-  Future<void> clearPendingOps() async { await _ensureLoaded(); _pendingOps.clear(); await _persist(); }
+  Future<void> clearPendingOps() async {
+    await _ensureLoaded();
+    if (_pendingOps.isEmpty) return;
+    _pendingOps.clear();
+    await _persist(const {'pendingOps'});
+  }
+
+  /// Account-scoped durable move-in idempotency key (stores ONLY a non-reversible
+  /// payload fingerprint and opaque request key — never tenant PII).
+  Future<String?> getPendingMoveInKey(String fingerprint) async {
+    try {
+      final prefs = _prefs ??= await SharedPreferences.getInstance();
+      final raw = prefs.getString(_k('pendingMoveIn'));
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      if (decoded['fp'] == fingerprint && decoded['key'] is String) {
+        return decoded['key'] as String;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> savePendingMoveInKey(String fingerprint, String key) async {
+    try {
+      final prefs = _prefs ??= await SharedPreferences.getInstance();
+      await prefs.setString(
+        _k('pendingMoveIn'),
+        jsonEncode({'fp': fingerprint, 'key': key}),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> clearPendingMoveInKey() async {
+    try {
+      final prefs = _prefs ??= await SharedPreferences.getInstance();
+      await prefs.remove(_k('pendingMoveIn'));
+    } catch (_) {}
+  }
 
   Future<void> removePendingOp(int index) async { await _ensureLoaded(); if (index < _pendingOps.length) { _pendingOps.removeAt(index); await _persist(); } }
 
@@ -275,8 +373,35 @@ class DataStore {
   }
 
   // --- Bulk save from API ---
-  Future<void> saveAllFromApi(List<Building> buildings, List<Flat> flats, List<Tenant> tenants, List<Lease> leases, List<RentPayment> payments) async {
+  Future<void> saveAllFromApi(
+    List<Building> buildings,
+    List<Flat> flats,
+    List<Tenant> tenants,
+    List<Lease> leases,
+    List<RentPayment> payments, {
+    Set<String>? dirtyTables,
+    int? expectedNamespaceVersion,
+    int? writeVersion,
+  }) async {
+    if (expectedNamespaceVersion != null &&
+        expectedNamespaceVersion != _namespaceVersion) {
+      return;
+    }
     await _ensureLoaded();
+    if (expectedNamespaceVersion != null &&
+        expectedNamespaceVersion != _namespaceVersion) {
+      return;
+    }
+    if (writeVersion != null && writeVersion < _lastMirroredVersion) {
+      // Never overwrite newer in-memory collections with an older snapshot,
+      // but still persist any dirty tables from the delayed write using the
+      // already-newer in-memory collections so cross-table writes are not lost.
+      if (dirtyTables != null && dirtyTables.isNotEmpty) {
+        await _persist({...dirtyTables, 'meta'});
+      }
+      return;
+    }
+    if (writeVersion != null) _lastMirroredVersion = writeVersion;
     // Own mutable copies so unmodifiable/caller-owned lists never break later mutations.
     _buildings = List<Building>.from(buildings);
     _flats = List<Flat>.from(flats);
@@ -288,7 +413,9 @@ class DataStore {
     _tSeq = _tenants.fold(_tSeq, (m, t) => t.id != null && t.id! > m ? t.id! : m);
     _lSeq = _leases.fold(_lSeq, (m, l) => l.id != null && l.id! > m ? l.id! : m);
     _pSeq = _payments.fold(_pSeq, (m, p) => p.id != null && p.id! > m ? p.id! : m);
-    await _persist();
+    await _persist(
+      dirtyTables != null ? {...dirtyTables, 'meta'} : allTables,
+    );
   }
 
   // --- Demo Mode State & Local User Management ---
@@ -321,7 +448,9 @@ class DataStore {
     _pSeq = 0;
     _demoSeeded = false;
     _namespaceVersion++;
+    _lastMirroredVersion = 0;
     _persistQueue = null;
+    _dirtyKeys.clear();
     await _persist();
   }
 

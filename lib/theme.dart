@@ -34,6 +34,19 @@ class AppTheme {
   static const double radiusLg = 18;
   static const double radiusXl = 22;
 
+  // Centralized spacing & control sizing tokens.
+  static const double spaceXs = 4;
+  static const double spaceSm = 8;
+  static const double spaceMd = 12;
+  static const double spaceLg = 16;
+  static const double spaceXl = 24;
+  static const double pagePadding = 16;
+  static const double cardPadding = 16;
+  static const double controlHeight = 42;
+  static const double iconSm = 16;
+  static const double iconMd = 18;
+  static const double iconLg = 20;
+
   static TextStyle moneyStyle({
     double fontSize = 15,
     FontWeight fontWeight = FontWeight.w700,
@@ -59,6 +72,99 @@ class AppTheme {
         fontWeight: fontWeight,
         color: color,
         letterSpacing: -0.4,
+      );
+
+  static TextStyle pageTitleStyle({Color color = textPrimary}) => TextStyle(
+        fontFamily: fontFamily,
+        fontSize: 18.5,
+        fontWeight: FontWeight.w700,
+        color: color,
+        letterSpacing: -0.35,
+        height: 1.2,
+      );
+
+  static TextStyle sectionTitleStyle({Color color = textPrimary}) => TextStyle(
+        fontFamily: fontFamily,
+        fontSize: 15,
+        fontWeight: FontWeight.w700,
+        color: color,
+        letterSpacing: -0.25,
+      );
+
+  static TextStyle cardTitleStyle({Color color = textPrimary}) => TextStyle(
+        fontFamily: fontFamily,
+        fontSize: 15,
+        fontWeight: FontWeight.w700,
+        color: color,
+        letterSpacing: -0.2,
+      );
+
+  static TextStyle bodyStyle({
+    double fontSize = 14,
+    FontWeight fontWeight = FontWeight.w500,
+    Color color = textPrimary,
+  }) =>
+      TextStyle(
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+      );
+
+  static TextStyle secondaryStyle({
+    double fontSize = 12.5,
+    FontWeight fontWeight = FontWeight.w500,
+    Color color = textSecondary,
+  }) =>
+      TextStyle(
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+      );
+
+  static TextStyle labelStyle({
+    double fontSize = 12.5,
+    FontWeight fontWeight = FontWeight.w600,
+    Color color = primaryDark,
+  }) =>
+      TextStyle(
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+      );
+
+  static TextStyle captionStyle({
+    double fontSize = 11.5,
+    FontWeight fontWeight = FontWeight.w600,
+    Color color = textSecondary,
+  }) =>
+      TextStyle(
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+      );
+
+  static TextStyle inputStyle({Color color = textPrimary}) => TextStyle(
+        fontFamily: fontFamily,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w500,
+        color: color,
+      );
+
+  static TextStyle buttonStyle({
+    double fontSize = 14,
+    FontWeight fontWeight = FontWeight.w600,
+    Color? color,
+  }) =>
+      TextStyle(
+        fontFamily: fontFamily,
+        fontSize: fontSize,
+        fontWeight: fontWeight,
+        color: color,
+        letterSpacing: -0.1,
       );
 
   static ThemeData get theme => ThemeData(
@@ -96,19 +202,22 @@ class AppTheme {
         appBarTheme: const AppBarTheme(
           centerTitle: false,
           elevation: 0,
-          scrolledUnderElevation: 0.5,
+          scrolledUnderElevation: 0,
+          toolbarHeight: 52,
           backgroundColor: cardBg,
           foregroundColor: textPrimary,
           surfaceTintColor: Colors.transparent,
-          shadowColor: primaryDark,
+          shadowColor: Colors.transparent,
           titleTextStyle: TextStyle(
             fontFamily: fontFamily,
-            fontSize: 20,
-            fontWeight: FontWeight.w800,
+            fontSize: 18.5,
+            fontWeight: FontWeight.w700,
             color: textPrimary,
-            letterSpacing: -0.45,
+            letterSpacing: -0.35,
+            height: 1.2,
           ),
-          iconTheme: IconThemeData(color: textPrimary),
+          iconTheme: IconThemeData(color: textPrimary, size: 20),
+          actionsIconTheme: IconThemeData(color: textPrimary, size: 20),
         ),
         cardTheme: CardThemeData(
           elevation: 0,
@@ -325,6 +434,36 @@ class AppTheme {
           surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.vertical(top: Radius.circular(radiusXl)),
+          ),
+        ),
+        popupMenuTheme: PopupMenuThemeData(
+          color: cardBg,
+          surfaceTintColor: Colors.transparent,
+          elevation: 3,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(radiusMd),
+            side: const BorderSide(color: border),
+          ),
+          textStyle: const TextStyle(
+            fontFamily: fontFamily,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w500,
+            color: textPrimary,
+          ),
+        ),
+        listTileTheme: const ListTileThemeData(
+          iconColor: textSecondary,
+          titleTextStyle: TextStyle(
+            fontFamily: fontFamily,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: textPrimary,
+          ),
+          subtitleTextStyle: TextStyle(
+            fontFamily: fontFamily,
+            fontSize: 12.5,
+            fontWeight: FontWeight.w500,
+            color: textSecondary,
           ),
         ),
         snackBarTheme: SnackBarThemeData(

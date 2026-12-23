@@ -231,13 +231,14 @@ void main() {
     expect(find.text('Tenant: Priya Nair'), findsOneWidget);
   });
 
-  testWidgets('MoveInScreen saves ID Proof and Advance Rent months', (tester) async {
+  testWidgets('MoveInScreen omits redundant ID Proof field and retains document upload & Advance Rent months', (tester) async {
     await tester.pumpWidget(
       _wrapWithProviders(app, auth, const MoveInScreen(buildingId: 1, flatId: 3)),
     );
     await _pumpBounded(tester);
 
-    expect(find.widgetWithText(TextFormField, 'ID Proof (optional, e.g. Aadhaar, PAN)'), findsOneWidget);
+    expect(find.widgetWithText(TextFormField, 'ID Proof (optional, e.g. Aadhaar, PAN)'), findsNothing);
+    expect(find.textContaining('Attach ID proof'), findsOneWidget);
     expect(find.widgetWithText(TextFormField, 'Advance Rent (months, optional)'), findsOneWidget);
   });
 
