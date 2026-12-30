@@ -6,6 +6,7 @@ import '../providers/auth_provider.dart';
 import '../responsive.dart';
 import '../screens/users_screen.dart';
 import '../theme.dart';
+import '../utils/password_validator.dart';
 import 'brand_logo.dart';
 import 'loading_button.dart';
 
@@ -261,11 +262,13 @@ Widget _sheetActionTile({
 }
 
 Future<void> showChangePasswordDialog(BuildContext context) async {
+  final formKey = GlobalKey<FormState>();
   final current = TextEditingController();
   final next = TextEditingController();
   final confirm = TextEditingController();
   final auth = context.read<AuthProvider>();
   bool saving = false;
+  String? submitError;
 
   await showDialog<void>(
     context: context,
@@ -274,39 +277,70 @@ Future<void> showChangePasswordDialog(BuildContext context) async {
       builder: (ctx, setDlg) => AlertDialog(
         title: const Text('Change Password'),
         content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: current,
-                obscureText: true,
-                textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(
-                  labelText: 'Current password',
-                  prefixIcon: Icon(Icons.lock_outline),
+          child: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextFormField(
+                  controller: current,
+                  obscureText: true,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: 'Current password',
+                    prefixIcon: Icon(Icons.lock_outline),
+                  ),
+                  validator: (v) =>
+                      v == null || v.isEmpty ? 'Enter your current password' : null,
+                  onChanged: (_) {
+                    if (submitError != null) setDlg(() => submitError = null);
+                  },
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: next,
-                obscureText: true,
-                textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(
-                  labelText: 'New password',
-                  prefixIcon: Icon(Icons.key_outlined),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: next,
+                  obscureText: true,
+                  textInputAction: TextInputAction.next,
+                  decoration: const InputDecoration(
+                    labelText: 'New password',
+                    helperText: PasswordValidator.helperText,
+                    helperMaxLines: 2,
+                    prefixIcon: Icon(Icons.key_outlined),
+                  ),
+                  validator: (v) => PasswordValidator.validate(v),
+                  onChanged: (_) {
+                    if (submitError != null) setDlg(() => submitError = null);
+                  },
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: confirm,
-                obscureText: true,
-                textInputAction: TextInputAction.done,
-                decoration: const InputDecoration(
-                  labelText: 'Confirm new password',
-                  prefixIcon: Icon(Icons.check_circle_outline),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: confirm,
+                  obscureText: true,
+                  textInputAction: TextInputAction.done,
+                  decoration: const InputDecoration(
+                    labelText: 'Confirm new password',
+                    prefixIcon: Icon(Icons.check_circle_outline),
+                  ),
+                  validator: (v) {
+                    if (v == null || v.isEmpty) return 'Confirm your new password';
+                    if (v != next.text) return 'Passwords do not match';
+                    return null;
+                  },
                 ),
-              ),
-            ],
+                if (submitError != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    submitError!,
+                    style: const TextStyle(
+                      color: AppTheme.danger,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
         actions: [
@@ -321,26 +355,18 @@ Future<void> showChangePasswordDialog(BuildContext context) async {
             height: 44,
             busy: saving,
             onPressed: () async {
-              if (next.text != confirm.text) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(
-                    content: Text('Passwords do not match'),
-                    backgroundColor: AppTheme.danger,
-                  ),
-                );
-                return;
-              }
-              setDlg(() => saving = true);
+              if (!formKey.currentState!.validate()) return;
+              setDlg(() {
+                saving = true;
+                submitError = null;
+              });
               final error = await auth.changePassword(current.text, next.text);
               if (!ctx.mounted) return;
               if (error != null) {
-                setDlg(() => saving = false);
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  SnackBar(
-                    content: Text(error),
-                    backgroundColor: AppTheme.danger,
-                  ),
-                );
+                setDlg(() {
+                  saving = false;
+                  submitError = error;
+                });
                 return;
               }
               Navigator.pop(ctx);

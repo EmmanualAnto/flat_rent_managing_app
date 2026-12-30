@@ -7,6 +7,7 @@ import '../services/api_service.dart';
 import '../services/data_store.dart';
 import '../supabase_config.dart';
 import '../demo_data.dart';
+import '../utils/error_mapper.dart';
 
 /// Session state for the database-backed login (or offline demo session).
 ///
@@ -205,7 +206,7 @@ class AuthProvider extends ChangeNotifier {
     } on AuthFailure catch (e) {
       return e.message;
     } on PostgrestException catch (e) {
-      return e.message;
+      return ErrorMapper.friendly(e, action: 'sign in');
     } catch (e) {
       return 'Cannot reach the server. Check your connection and try again.';
     }
@@ -282,7 +283,7 @@ class AuthProvider extends ChangeNotifier {
       notifyListeners();
       return null;
     } on PostgrestException catch (e) {
-      return e.message;
+      return ErrorMapper.friendly(e, action: 'change password');
     } catch (_) {
       return 'Could not change the password. Try again.';
     }

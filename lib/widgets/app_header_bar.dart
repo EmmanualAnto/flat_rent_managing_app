@@ -130,14 +130,15 @@ class AppHeaderBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    final canPop = Navigator.of(context).canPop();
+    final route = ModalRoute.of(context);
+    final canPopRoute = route?.impliesAppBarDismissal ?? false;
     final isWide = R.isWide(context);
     final isDesktop = R.isDesktop(context);
     final horizontalPad = isWide ? 20.0 : 16.0;
     final trailingPad = isDesktop ? 12.0 : (isWide ? 8.0 : 4.0);
 
     final Widget? resolvedLeading = leading ??
-        (showBackButton && canPop
+        (showBackButton && canPopRoute
             ? Padding(
                 padding: EdgeInsets.only(left: isDesktop ? 6 : 4),
                 child: Center(
@@ -152,7 +153,7 @@ class AppHeaderBar extends StatelessWidget implements PreferredSizeWidget {
 
     // Account access lives in NavigationRail (tablet) and _DesktopSidebar
     // (desktop), so only render it in the AppBar on mobile root screens.
-    final includeAccount = showAccount && !isWide && !canPop;
+    final includeAccount = showAccount && !isWide && !canPopRoute;
 
     final List<Widget> resolvedActions = [
       if (actions != null)

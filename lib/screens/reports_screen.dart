@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../services/receipt_service.dart';
-import '../services/report_export_service.dart';
+import '../services/report_export_service.dart' deferred as report_export;
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../responsive.dart';
@@ -256,25 +256,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
-  ReportExportPayload _buildExportPayload(AppProvider p) {
-    return ReportExportPayload(
-      month: _month,
-      year: _year,
-      periodLabel: '${_monthName(_month)} $_year',
-      buildingLabel: _buildingName(p),
-      statusFilterLabel:
-          _statusFilter == 'all' ? 'All' : _statusLabel(_statusFilter),
-      searchQuery: _searchCtrl.text.trim(),
-      includeVacant: _showVacant,
-      generatedAt: indiaNow(),
-      rows: List<Map<String, dynamic>>.from(_reportData),
-    );
-  }
-
   Future<void> _runExport({
     required String loadingLabel,
     required String formatName,
-    required Future<void> Function(ReportExportPayload payload) exporter,
+    required String formatKey,
   }) async {
     final p = context.read<AppProvider>();
     if (_exportingLabel != null || _loading || !_hasComputedOnce || p.loading) {
@@ -282,8 +267,30 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
     setState(() => _exportingLabel = loadingLabel);
     try {
-      final payload = _buildExportPayload(p);
-      await exporter(payload);
+      await report_export.loadLibrary();
+      final payload = report_export.ReportExportPayload(
+        month: _month,
+        year: _year,
+        periodLabel: '${_monthName(_month)} $_year',
+        buildingLabel: _buildingName(p),
+        statusFilterLabel:
+            _statusFilter == 'all' ? 'All' : _statusLabel(_statusFilter),
+        searchQuery: _searchCtrl.text.trim(),
+        includeVacant: _showVacant,
+        generatedAt: indiaNow(),
+        rows: List<Map<String, dynamic>>.from(_reportData),
+      );
+      switch (formatKey) {
+        case 'pdf':
+          await report_export.ReportExportService.exportPdf(payload);
+          break;
+        case 'excel':
+          await report_export.ReportExportService.exportExcel(payload);
+          break;
+        case 'csv':
+          await report_export.ReportExportService.exportCsv(payload);
+          break;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -309,19 +316,19 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Future<void> _exportPdf() => _runExport(
         loadingLabel: 'Exporting PDF...',
         formatName: 'PDF',
-        exporter: ReportExportService.exportPdf,
+        formatKey: 'pdf',
       );
 
   Future<void> _exportExcel() => _runExport(
         loadingLabel: 'Exporting Excel...',
         formatName: 'Excel',
-        exporter: ReportExportService.exportExcel,
+        formatKey: 'excel',
       );
 
   Future<void> _exportCsv() => _runExport(
         loadingLabel: 'Exporting CSV...',
         formatName: 'CSV',
-        exporter: ReportExportService.exportCsv,
+        formatKey: 'csv',
       );
 
   int get _activeFilterCount {
@@ -780,6 +787,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     return Scaffold(
       appBar: AppHeaderBar(
         title: 'Reports',
+        showBackButton: false,
         showAccount: true,
         actions: [
           if (_reportData.isNotEmpty)
@@ -829,7 +837,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               child: InlineLoadingPill(message: _exportingLabel!),
             ),
           ),
-        if ((_loading || p.refreshing) && _reportData.isNotEmpty)
+        if (_loading && !p.refreshing && _reportData.isNotEmpty)
           const BrandedProgressBar(height: 2),
         Expanded(
           child: isInitialLoading

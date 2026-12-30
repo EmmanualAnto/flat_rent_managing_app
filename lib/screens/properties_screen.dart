@@ -22,6 +22,7 @@ class PropertiesScreen extends StatelessWidget {
     return Scaffold(
       appBar: const AppHeaderBar(
         title: 'Properties',
+        showBackButton: false,
         showAccount: true,
       ),
       body: p.loading && p.buildings.isEmpty

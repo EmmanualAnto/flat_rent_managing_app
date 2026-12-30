@@ -4,10 +4,12 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../services/receipt_service.dart';
+import '../services/unsaved_work_guard.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../responsive.dart';
 import '../utils/date_formatters.dart';
+import '../utils/error_mapper.dart';
 import '../utils/rent_calculator.dart';
 import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
@@ -64,6 +66,18 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
   double? _recordedDiscount;
   double? _recordedBalance;
   String? _recordedStatus;
+  final _dirtyTracker = DirtyFormTracker();
+  String _initAmount = '';
+  String _initDiscount = '';
+
+  void _syncDirty() {
+    _dirtyTracker.setDirty(
+      !_showingReceipt &&
+          _recordedPayments.isEmpty &&
+          (_amountCtrl.text != _initAmount ||
+              _discountCtrl.text != _initDiscount),
+    );
+  }
 
   static const _monthNames = [
     'Jan',
@@ -148,6 +162,10 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
       }
     }
     _syncDateToPeriod();
+    _initAmount = _amountCtrl.text;
+    _initDiscount = _discountCtrl.text;
+    _amountCtrl.addListener(_syncDirty);
+    _discountCtrl.addListener(_syncDirty);
   }
 
   MultiPeriodCollectionPreview _multiPreviewFor(AppProvider p, Lease lease) {
@@ -199,6 +217,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
 
   @override
   void dispose() {
+    _dirtyTracker.dispose();
     _amountCtrl.dispose();
     _discountCtrl.dispose();
     _dateCtrl.dispose();
@@ -631,8 +650,14 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
             }
           }
           setState(() => _submitting = true);
-          final saved = await p.addPaymentsBatch(batch);
-          _recordedPayments = saved;
+          final releasePending = UnsavedWorkGuard.markPending();
+          try {
+            final saved = await p.addPaymentsBatch(batch);
+            _recordedPayments = saved;
+            _dirtyTracker.setDirty(false);
+          } finally {
+            releasePending();
+          }
           _savedMulti = multi;
           _recordedOriginalTotal = multi.totalOutstanding;
           _recordedNetPayable = multi.netPayable;
@@ -662,7 +687,13 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text(e.toString()),
+                content: Text(
+                  ErrorMapper.friendly(
+                    e,
+                    action: 'record payment',
+                    uncertainFinancial: true,
+                  ),
+                ),
                 backgroundColor: AppTheme.danger,
               ),
             );
@@ -748,7 +779,10 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
             }
           }
           setState(() => _submitting = true);
-          final saved = await p.addPayment(
+          final releasePending = UnsavedWorkGuard.markPending();
+          late final RentPayment saved;
+          try {
+            saved = await p.addPayment(
             RentPayment(
               leaseId: _leaseId!,
               month: _payMonth,
@@ -772,7 +806,11 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
               buildingName: _lease!.buildingName,
             ),
           );
+          } finally {
+            releasePending();
+          }
           _recordedPayments = [saved];
+          _dirtyTracker.setDirty(false);
           _savedPreview = preview;
           _recordedPeriodLabel = '$_payMonth/$_payYear';
           _recordedOriginalTotal = rent;
@@ -936,8 +974,10 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
             ((double.tryParse(_discountCtrl.text.trim()) ?? -1) < 0 ||
                 enteredDiscountRaw > maxDiscountAllowed));
 
-    return Scaffold(
-      appBar: const AppHeaderBar(title: 'Collect Rent'),
+    return PopScope<Object?>(
+      canPop: !_submitting,
+      child: Scaffold(
+        appBar: const AppHeaderBar(title: 'Collect Rent'),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
@@ -1742,6 +1782,7 @@ class _CollectRentScreenState extends State<CollectRentScreen> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

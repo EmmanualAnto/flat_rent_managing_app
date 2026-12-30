@@ -3,8 +3,10 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
+import '../services/unsaved_work_guard.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
+import '../utils/error_mapper.dart';
 import '../widgets/app_header_bar.dart';
 import '../widgets/loading_button.dart';
 
@@ -24,7 +26,25 @@ class _AddEditBuildingScreenState extends State<AddEditBuildingScreen> {
   final _caretakerNameCtrl = TextEditingController();
   final _caretakerPhoneCtrl = TextEditingController();
   final _securityPhoneCtrl = TextEditingController();
+  final _dirtyTracker = DirtyFormTracker();
+  String _initName = '';
+  String _initAddr = '';
+  String _initArea = '';
+  String _initCaretakerName = '';
+  String _initCaretakerPhone = '';
+  String _initSecurityPhone = '';
   bool get editing => widget.building != null;
+
+  void _syncDirty() {
+    _dirtyTracker.setDirty(
+      _nameCtrl.text != _initName ||
+          _addrCtrl.text != _initAddr ||
+          _areaCtrl.text != _initArea ||
+          _caretakerNameCtrl.text != _initCaretakerName ||
+          _caretakerPhoneCtrl.text != _initCaretakerPhone ||
+          _securityPhoneCtrl.text != _initSecurityPhone,
+    );
+  }
 
   @override
   void initState() {
@@ -39,10 +59,27 @@ class _AddEditBuildingScreenState extends State<AddEditBuildingScreen> {
       _securityPhoneCtrl.text =
           WhatsAppHelper.formatPhoneForInput(widget.building!.securityPhone);
     }
+    _initName = _nameCtrl.text;
+    _initAddr = _addrCtrl.text;
+    _initArea = _areaCtrl.text;
+    _initCaretakerName = _caretakerNameCtrl.text;
+    _initCaretakerPhone = _caretakerPhoneCtrl.text;
+    _initSecurityPhone = _securityPhoneCtrl.text;
+    for (final c in [
+      _nameCtrl,
+      _addrCtrl,
+      _areaCtrl,
+      _caretakerNameCtrl,
+      _caretakerPhoneCtrl,
+      _securityPhoneCtrl,
+    ]) {
+      c.addListener(_syncDirty);
+    }
   }
 
   @override
   void dispose() {
+    _dirtyTracker.dispose();
     _nameCtrl.dispose();
     _addrCtrl.dispose();
     _areaCtrl.dispose();
@@ -78,12 +115,15 @@ class _AddEditBuildingScreenState extends State<AddEditBuildingScreen> {
       createdAt: widget.building?.createdAt,
     );
     final messenger = ScaffoldMessenger.of(context);
+    final releasePending = UnsavedWorkGuard.markPending();
     try {
       if (editing) {
         await p.updateBuilding(b);
       } else {
         await p.addBuilding(b);
       }
+      _dirtyTracker.setDirty(false);
+      releasePending();
       if (!mounted) return;
       Navigator.pop(context, true);
       messenger.showSnackBar(
@@ -97,10 +137,13 @@ class _AddEditBuildingScreenState extends State<AddEditBuildingScreen> {
         ),
       );
     } catch (e) {
+      releasePending();
       if (!mounted) return;
       messenger.showSnackBar(
         SnackBar(
-          content: Text(e.toString()),
+          content: Text(
+            ErrorMapper.friendly(e, action: editing ? 'update building' : 'add building'),
+          ),
           backgroundColor: AppTheme.danger,
         ),
       );

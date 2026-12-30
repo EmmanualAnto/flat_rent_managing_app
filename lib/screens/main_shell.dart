@@ -99,16 +99,36 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         case 4:
           return const ReportsScreen();
         default:
-          return isAdmin ? const UsersScreen() : const SizedBox.shrink();
+          return isAdmin
+              ? const UsersScreen(isRootTab: true)
+              : const SizedBox.shrink();
       }
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = context.watch<AppProvider>();
-    final auth = context.watch<AuthProvider>();
-    final isAdmin = auth.isAdmin;
+    final shellSync = context.select<
+      AppProvider,
+      ({bool refreshing, bool loading, bool isOnline})
+    >(
+      (p) => (
+        refreshing: p.refreshing,
+        loading: p.loading,
+        isOnline: p.isOnline,
+      ),
+    );
+    final authState = context.select<
+      AuthProvider,
+      ({bool isAdmin, bool mustChangePassword, String displayName})
+    >(
+      (a) => (
+        isAdmin: a.isAdmin,
+        mustChangePassword: a.mustChangePassword,
+        displayName: a.displayName,
+      ),
+    );
+    final isAdmin = authState.isAdmin;
     final width = R.sw(context);
     final useDesktopSidebar = width >= 1024;
     final useRail = width >= 600 && width < 1024;
@@ -125,11 +145,15 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       return _pageCache[i] ?? const SizedBox.shrink();
     });
 
-    final hasBanner = (!p.isOnline && !p.refreshing) || auth.mustChangePassword;
+    final hasBanner =
+        (!shellSync.isOnline && !shellSync.refreshing) ||
+        authState.mustChangePassword;
+
+    final showBackgroundSyncBar = shellSync.refreshing && !shellSync.loading;
 
     final mainContent = Column(
       children: [
-        if (p.refreshing)
+        if (showBackgroundSyncBar)
           const SafeArea(
             bottom: false,
             child: BrandedProgressBar(height: 2),
@@ -137,15 +161,17 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         if (hasBanner)
           SafeArea(
             bottom: false,
-            top: !p.refreshing,
+            top: !showBackgroundSyncBar,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (!p.isOnline && !p.refreshing)
+                if (!shellSync.isOnline && !shellSync.refreshing)
                   Material(
                     color: AppTheme.warning,
                     child: InkWell(
-                      onTap: _retryingSync ? null : () => _retrySync(p),
+                      onTap: _retryingSync
+                          ? null
+                          : () => _retrySync(context.read<AppProvider>()),
                       child: Container(
                         width: double.infinity,
                         padding: const EdgeInsets.symmetric(
@@ -190,7 +216,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                if (auth.mustChangePassword)
+                if (authState.mustChangePassword)
                   Material(
                     color: AppTheme.primaryDark,
                     child: InkWell(
@@ -236,14 +262,15 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
     if (useDesktopSidebar) {
       return Scaffold(
+        resizeToAvoidBottomInset: false,
         body: Row(
           children: [
             _DesktopSidebar(
               expanded: sidebarExpanded,
               selectedIndex: activeIndex,
               isAdmin: isAdmin,
-              displayName: auth.displayName,
-              roleLabel: auth.isAdmin ? 'Admin' : 'Staff',
+              displayName: authState.displayName,
+              roleLabel: authState.isAdmin ? 'Admin' : 'Staff',
               onSelect: (i) {
                 if (i != activeIndex) setState(() => _index = i);
               },
@@ -261,6 +288,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
     if (useRail) {
       return Scaffold(
+        resizeToAvoidBottomInset: false,
         body: Row(
           children: [
             NavigationRail(
@@ -327,8 +355,23 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
       );
     }
 
+    final mq = MediaQuery.of(context);
+    // Keep the mobile NavigationBar anchored beneath the software keyboard
+    // instead of pushing it upward. Subtract the NavigationBar's occupied
+    // height (70dp + 1dp top border + bottom safe area) from viewInsets so
+    // inner tab Scaffolds resize flush with the keyboard's top edge.
+    final bottomBarHeight = 71.0 + mq.padding.bottom;
+    final adjustedBottomInset =
+        (mq.viewInsets.bottom - bottomBarHeight).clamp(0.0, double.infinity);
+
     return Scaffold(
-      body: mainContent,
+      resizeToAvoidBottomInset: false,
+      body: MediaQuery(
+        data: mq.copyWith(
+          viewInsets: mq.viewInsets.copyWith(bottom: adjustedBottomInset),
+        ),
+        child: mainContent,
+      ),
       bottomNavigationBar: Container(
         decoration: const BoxDecoration(
           color: AppTheme.cardBg,

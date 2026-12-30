@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../providers/app_provider.dart';
 import '../theme.dart';
+import '../utils/error_mapper.dart';
 import 'app_header_bar.dart';
 import 'app_loading.dart';
 
@@ -187,7 +188,7 @@ class _DocumentsEditorState extends State<DocumentsEditor> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(e.toString()),
+            content: Text(ErrorMapper.friendly(e, action: 'update documents')),
             backgroundColor: AppTheme.danger,
           ),
         );
@@ -216,7 +217,7 @@ class _DocumentsEditorState extends State<DocumentsEditor> {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(e.toString()),
+            content: Text(ErrorMapper.friendly(e, action: 'upload documents')),
             backgroundColor: AppTheme.danger,
           ),
         );
@@ -486,7 +487,7 @@ class _DocumentViewerState extends State<DocumentViewer> {
       }
       setState(() {
         _loading = false;
-        _loadError = e.toString();
+        _loadError = ErrorMapper.friendly(e, action: 'load document');
       });
     }
   }

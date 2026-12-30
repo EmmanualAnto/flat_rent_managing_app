@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -209,9 +211,63 @@ void main() {
     expect(finished, isFalse);
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
 
-    // Once initialization finishes (holdUntilReady -> false), onFinished fires immediately.
+    // Once initialization finishes (holdUntilReady -> false), onFinished fires cleanly
+    // on the post-frame callback without throwing setState-during-build.
     await tester.pumpWidget(buildSplash(false));
     await tester.pump();
     expect(finished, isTrue);
+    expect(tester.takeException(), isNull);
   });
+
+  test(
+    'web/index.html preloads splash video conditionally, skips redundant poster download, keeps one loader, and preserves keyboard handoff',
+    () {
+      final html = File('web/index.html').readAsStringSync();
+      // Preloads video when motion is allowed, skipping reduced-motion users.
+      expect(html, contains('splashPreload.as = "video"'));
+      expect(html, contains('splash_animation.mp4?v=3'));
+      expect(html, contains('(prefers-reduced-motion: reduce)'));
+      // No redundant 48KB solid-color poster preload or initial static-logo src.
+      expect(html, isNot(contains('splash_poster.png')));
+      expect(html, contains('id="frm-splash-fallback"'));
+      expect(html, contains('hidden'));
+      // Reveals video only on first decoded frame.
+      expect(html, contains('requestVideoFrameCallback'));
+      // Single bottom horizontal loader and timing telemetry.
+      expect(
+        RegExp(r'id="frm-splash-loader"').allMatches(html).length,
+        equals(1),
+      );
+      expect(html, contains('window.__frmSplashMetrics'));
+      // Preserves recent keyboard viewport & surface background handoff even
+      // after Flutter Web engine updates the viewport meta tag.
+      expect(html, contains('interactive-widget=resizes-content'));
+      expect(html, contains('function ensureViewportMeta()'));
+      expect(html, contains('--app-surface: #F3F4FA;'));
+      expect(
+        html,
+        contains('document.documentElement.classList.add("frm-app-ready");'),
+      );
+    },
+  );
+
+  testWidgets(
+    'MotionSplashScreen shows only one subtle horizontal loader and zero circular spinners',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.theme,
+          home: MotionSplashScreen(
+            reducedMotionOverride: true,
+            holdUntilReady: true,
+            onFinished: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    },
+  );
 }

@@ -668,6 +668,7 @@ begin
          using (user_id = app.session_user_id())', t || '_delete_own', t);
 
     execute format('grant select, insert, update, delete on public.%I to anon, authenticated', t);
+    execute format('revoke truncate on table public.%I from public, anon, authenticated', t);
   end loop;
 end $$;
 

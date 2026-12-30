@@ -73,7 +73,9 @@ class _MotionSplashScreenState extends State<MotionSplashScreen> {
   void didUpdateWidget(covariant MotionSplashScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (_animCompleted && !widget.holdUntilReady && !_finished) {
-      _complete();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_finished) _complete();
+      });
     }
   }
 
@@ -225,7 +227,7 @@ class _MotionSplashScreenState extends State<MotionSplashScreen> {
         controller != null &&
         controller.value.isInitialized;
 
-    final showHoldLoader = _animCompleted && widget.holdUntilReady && !_finished;
+    final showLoader = !_finished;
 
     return ColoredBox(
       color: MotionSplashScreen.backgroundColor,
@@ -261,7 +263,7 @@ class _MotionSplashScreenState extends State<MotionSplashScreen> {
                         ),
                       )
                     : const SizedBox.expand()),
-          if (showHoldLoader)
+          if (showLoader)
             Positioned(
               left: 0,
               right: 0,

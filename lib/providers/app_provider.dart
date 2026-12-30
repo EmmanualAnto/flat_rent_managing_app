@@ -8,6 +8,7 @@ import '../models/flat_model.dart';
 import '../services/api_service.dart';
 import '../services/data_store.dart';
 import '../supabase_config.dart';
+import '../utils/error_mapper.dart';
 import '../utils/rent_calculator.dart';
 
 class PaymentReview extends CrudFailure {
@@ -119,14 +120,47 @@ class AppProvider extends ChangeNotifier {
   String? _error;
 
   // Fast lookups, rebuilt whenever the collections change.
+  int _dataVersion = 0;
+  int get dataVersion => _dataVersion;
   final Map<int, Building> _buildingById = {};
   final Map<int, Flat> _flatById = {};
+  final Map<int, List<Flat>> _flatsByBuilding = {};
   final Map<int, Tenant> _tenantById = {};
   final Map<int, Lease> _leaseById = {};
   final Map<int, Lease> _activeLeaseByFlat = {};
   final Map<int, List<Lease>> _leasesByFlat = {};
   final Map<int, List<Lease>> _leasesByTenant = {};
   final Map<int, List<RentPayment>> _paymentsByLease = {};
+
+  // Version-scoped derived financial caches (invalidated in _reindex() and on
+  // IST billing-month/year rollover).
+  @visibleForTesting
+  DateTime Function()? clockOverrideForTesting;
+
+  String _cachePeriodKey = '';
+  int _occupiedFlatsCount = 0;
+  int _vacantFlatsCount = 0;
+  double _totalMonthlyRentCache = 0;
+  final Map<int, ({double pendingRent, double advanceAmount})> _leaseDuesCache =
+      {};
+  RentCollectionProgress? _portfolioProgressCache;
+  final Map<int, RentCollectionProgress> _buildingProgressCache = {};
+
+  String _currentPeriodKey() {
+    final now = clockOverrideForTesting != null
+        ? clockOverrideForTesting!()
+        : indiaNow();
+    return '${now.year}-${now.month}';
+  }
+
+  void _ensureFreshBillingPeriod() {
+    final key = _currentPeriodKey();
+    if (_cachePeriodKey == key) return;
+    _cachePeriodKey = key;
+    _leaseDuesCache.clear();
+    _portfolioProgressCache = null;
+    _buildingProgressCache.clear();
+  }
 
   // Bounded, account-isolated on-demand document cache (cleared on logout / account switch).
   static const int _maxCachedDocs = 8;
@@ -496,10 +530,9 @@ class AppProvider extends ChangeNotifier {
 
   int get totalBuildings => _buildings.length;
   int get totalFlats => _flats.length;
-  int get occupiedFlats => _flats.where((f) => f.status == 'occupied').length;
-  int get vacantFlats => _flats.where((f) => f.status == 'vacant').length;
-  double get totalMonthlyRent =>
-      _activeLeaseByFlat.values.fold<double>(0, (s, l) => s + rentFor(l));
+  int get occupiedFlats => _occupiedFlatsCount;
+  int get vacantFlats => _vacantFlatsCount;
+  double get totalMonthlyRent => _totalMonthlyRentCache;
   double get pendingRent {
     double total = 0;
     for (var d in _dueSummary) {
@@ -514,19 +547,35 @@ class AppProvider extends ChangeNotifier {
   }
 
   void _reindex() {
+    _dataVersion++;
+    _cachePeriodKey = _currentPeriodKey();
     _buildingById.clear();
     _flatById.clear();
+    _flatsByBuilding.clear();
     _tenantById.clear();
     _leaseById.clear();
     _activeLeaseByFlat.clear();
     _leasesByFlat.clear();
     _leasesByTenant.clear();
     _paymentsByLease.clear();
+    _leaseDuesCache.clear();
+    _portfolioProgressCache = null;
+    _buildingProgressCache.clear();
+    _occupiedFlatsCount = 0;
+    _vacantFlatsCount = 0;
+    _totalMonthlyRentCache = 0;
+
     for (final b in _buildings) {
       if (b.id != null) _buildingById[b.id!] = b;
     }
     for (final f in _flats) {
       if (f.id != null) _flatById[f.id!] = f;
+      _flatsByBuilding.putIfAbsent(f.buildingId, () => []).add(f);
+      if (f.status == 'occupied') {
+        _occupiedFlatsCount++;
+      } else if (f.status == 'vacant') {
+        _vacantFlatsCount++;
+      }
     }
     for (final t in _tenants) {
       if (t.id != null) _tenantById[t.id!] = t;
@@ -537,31 +586,16 @@ class AppProvider extends ChangeNotifier {
       _leasesByTenant.putIfAbsent(l.tenantId, () => []).add(l);
       if (l.moveOutDate == null) _activeLeaseByFlat[l.flatId] = l;
     }
+    for (final l in _activeLeaseByFlat.values) {
+      _totalMonthlyRentCache += rentFor(l);
+    }
     for (final p in _payments) {
       _paymentsByLease.putIfAbsent(p.leaseId, () => []).add(p);
     }
   }
 
-  String _friendlyCrudError(String action, Object error) {
-    if (error is CrudFailure) return error.message;
-    if (error is PostgrestException) {
-      final code = error.code;
-      if (code == '23503') {
-        return 'Cannot complete $action because linked records exist in the database.';
-      }
-      if (code == '23505') {
-        return 'A matching record already exists (${error.message}).';
-      }
-      if (code == '42501') {
-        return 'You do not have permission to $action.';
-      }
-      if (error.message.trim().isNotEmpty) {
-        return 'Failed to $action: ${error.message}';
-      }
-    }
-    if (error is StateError) return error.message;
-    return 'Failed to $action. Check your connection and try again.';
-  }
+  String _friendlyCrudError(String action, Object error) =>
+      ErrorMapper.friendly(error, action: action);
 
   DeletionCheck checkBuildingDeletion(int buildingId) {
     final bFlats = _flats.where((f) => f.buildingId == buildingId).toList();
@@ -2460,45 +2494,74 @@ class AppProvider extends ChangeNotifier {
   List<Lease> getLeasesByFlat(int flatId) =>
       _leasesByFlat[flatId] ?? const <Lease>[];
   List<Flat> getFlatsByBuilding(int buildingId) =>
-      _flats.where((f) => f.buildingId == buildingId).toList();
+      _flatsByBuilding[buildingId] ?? const <Flat>[];
   List<RentPayment> getPaymentsByLease(int leaseId) =>
       _paymentsByLease[leaseId] ?? const <RentPayment>[];
 
   ({double pendingRent, double advanceAmount}) computeLeaseDues(Lease lease) {
+    _ensureFreshBillingPeriod();
     final id = lease.id;
+    final canUseCache = id != null && identical(lease, _leaseById[id]);
+    if (canUseCache) {
+      final cached = _leaseDuesCache[id];
+      if (cached != null) return cached;
+    }
     final payments = id != null
         ? (_paymentsByLease[id] ?? const <RentPayment>[])
         : const <RentPayment>[];
+    final now = clockOverrideForTesting != null
+        ? clockOverrideForTesting!()
+        : indiaNow();
     final result = RentCalculator.computeLeaseDues(
       lease: lease,
-      monthlyRent: rentFor(lease),
+      monthlyRent: lease.rate(now),
       payments: payments,
+      asOf: now,
     );
-    return (
+    final summary = (
       pendingRent: result.pendingRent,
       advanceAmount: result.advanceAmount,
     );
+    if (canUseCache) {
+      _leaseDuesCache[id] = summary;
+    }
+    return summary;
   }
 
-  RentCollectionProgress get portfolioCollectionProgress =>
-      RentCalculator.computeCollectionProgress(
-        activeLeases: _leases.where((l) => l.moveOutDate == null),
-        rentForLease: rentFor,
-        paymentsForLease: getPaymentsByLease,
-      );
+  RentCollectionProgress get portfolioCollectionProgress {
+    _ensureFreshBillingPeriod();
+    final now = clockOverrideForTesting != null
+        ? clockOverrideForTesting!()
+        : indiaNow();
+    return _portfolioProgressCache ??= RentCalculator.computeCollectionProgress(
+      activeLeases: _leases.where((l) => l.moveOutDate == null),
+      rentForLease: (l) => l.rate(now),
+      paymentsForLease: getPaymentsByLease,
+      asOf: now,
+    );
+  }
 
   RentCollectionProgress buildingCollectionProgress(int buildingId) {
-    final buildingFlatIds = _flats
-        .where((f) => f.buildingId == buildingId)
-        .map((f) => f.id)
-        .toSet();
-    return RentCalculator.computeCollectionProgress(
-      activeLeases: _leases.where(
-        (l) => l.moveOutDate == null && buildingFlatIds.contains(l.flatId),
-      ),
-      rentForLease: rentFor,
+    _ensureFreshBillingPeriod();
+    final cached = _buildingProgressCache[buildingId];
+    if (cached != null) return cached;
+    final now = clockOverrideForTesting != null
+        ? clockOverrideForTesting!()
+        : indiaNow();
+    final buildingFlats = _flatsByBuilding[buildingId] ?? const <Flat>[];
+    final activeLeases = <Lease>[
+      for (final f in buildingFlats)
+        if (f.id != null && _activeLeaseByFlat[f.id!] != null)
+          _activeLeaseByFlat[f.id!]!,
+    ];
+    final computed = RentCalculator.computeCollectionProgress(
+      activeLeases: activeLeases,
+      rentForLease: (l) => l.rate(now),
       paymentsForLease: getPaymentsByLease,
+      asOf: now,
     );
+    _buildingProgressCache[buildingId] = computed;
+    return computed;
   }
 
   Future<void> addAmenityToCatalog(Map<String, dynamic> amenity) async {

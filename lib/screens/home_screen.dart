@@ -53,6 +53,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ],
               ),
+        showBackButton: false,
         showAccount: true,
         actions: [
           Center(
@@ -105,7 +106,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onRefresh: () => p.loadAll(),
               child: R.constrain(
                 context,
-                child: ListView(
+                child: ListView.builder(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: EdgeInsets.fromLTRB(
                     16,
@@ -113,18 +114,33 @@ class _HomeScreenState extends State<HomeScreen> {
                     16,
                     104 + MediaQuery.paddingOf(context).bottom,
                   ),
-                  children: [
-                    _buildOverviewHero(p),
-                    const SizedBox(height: 16),
-                    if (p.buildings.isEmpty)
-                      _buildEmptyState()
-                    else
-                      ...p.buildings.map(
-                        (b) => _buildingSection(context, p, b),
-                      ),
-                    if (p.error != null) ...[
-                      const SizedBox(height: 6),
-                      Container(
+                  itemCount:
+                      1 +
+                      (p.buildings.isEmpty ? 1 : p.buildings.length) +
+                      (p.error != null ? 1 : 0),
+                  itemBuilder: (ctx, index) {
+                    if (index == 0) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: RepaintBoundary(child: _buildOverviewHero(p)),
+                      );
+                    }
+                    final contentCount = p.buildings.isEmpty
+                        ? 1
+                        : p.buildings.length;
+                    if (index <= contentCount) {
+                      if (p.buildings.isEmpty) {
+                        return _buildEmptyState();
+                      }
+                      final b = p.buildings[index - 1];
+                      return RepaintBoundary(
+                        key: ValueKey('building_${b.id}'),
+                        child: _buildingSection(ctx, p, b),
+                      );
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Container(
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: AppTheme.warning.withValues(alpha: 0.09),
@@ -155,8 +171,8 @@ class _HomeScreenState extends State<HomeScreen> {
                           ],
                         ),
                       ),
-                    ],
-                  ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -353,7 +369,9 @@ class _HomeScreenState extends State<HomeScreen> {
     AppProvider p,
     Building building,
   ) {
-    final flats = p.flats.where((f) => f.buildingId == building.id).toList();
+    final flats = building.id != null
+        ? p.getFlatsByBuilding(building.id!)
+        : const <Flat>[];
     final occupied = flats.where((f) => f.status == 'occupied').length;
     final pendingUnits = flats
         .where((f) => _leaseDuesForFlat(p, f).pendingRent > 0)

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
+import '../services/unsaved_work_guard.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
 import '../widgets/app_header_bar.dart';
@@ -57,12 +58,14 @@ class _MoveOutScreenState extends State<MoveOutScreen> {
               busy: movingOut,
               onPressed: () async {
                 setDlg(() => movingOut = true);
+                final releasePending = UnsavedWorkGuard.markPending();
                 try {
                   final p = context.read<AppProvider>();
                   await p.moveOut(
                     _activeLease!.id!,
                     isoDay(indiaNow()),
                   );
+                  releasePending();
                   if (!dCtx.mounted) return;
                   Navigator.pop(dCtx);
                   if (!mounted) return;
@@ -78,6 +81,7 @@ class _MoveOutScreenState extends State<MoveOutScreen> {
                     ),
                   );
                 } catch (_) {
+                  releasePending();
                   if (dCtx.mounted) setDlg(() => movingOut = false);
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(

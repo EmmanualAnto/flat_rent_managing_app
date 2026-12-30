@@ -4,6 +4,7 @@ import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../theme.dart';
+import '../utils/error_mapper.dart';
 import '../widgets/app_fab.dart';
 import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
@@ -27,23 +28,38 @@ class _TenantsScreenState extends State<TenantsScreen> {
   bool _showMovedOut = false;
   final _searchCtrl = TextEditingController();
 
-  @override
-  void dispose() {
-    _searchCtrl.dispose();
-    super.dispose();
-  }
+  // Cached lease-derived tenant summary maps, invalidated whenever AppProvider
+  // reindexes its collections or refreshes the billing period.
+  int _cachedDataVersion = -1;
+  AppProvider? _cachedProvider;
+  Map<int, String> _tenantBuildingMap = const {};
+  Map<int, int> _tenantBuildingIdMap = const {};
+  Map<int, String> _tenantFlatMap = const {};
+  Map<int, bool> _tenantHasActive = const {};
+  Map<int, bool> _tenantHasMovedOut = const {};
+  Map<int, double> _tenantPendingMap = const {};
+  int _activeCount = 0;
+  int _movedOutCount = 0;
 
-  @override
-  Widget build(BuildContext context) {
-    final p = context.watch<AppProvider>();
+  bool _isTenantMovedOut(int tenantId) =>
+      _tenantHasActive[tenantId] != true &&
+      _tenantHasMovedOut[tenantId] == true;
 
-    final tenantBuildingMap = <int, String>{};
-    final tenantBuildingIdMap = <int, int>{};
-    final tenantFlatMap = <int, String>{};
-    final tenantHasActive = <int, bool>{};
-    final tenantHasMovedOut = <int, bool>{};
-    final tenantPendingMap = <int, double>{};
-    for (var lease in p.leases) {
+  void _ensureTenantSummaryCache(AppProvider p) {
+    if (identical(_cachedProvider, p) && _cachedDataVersion == p.dataVersion) {
+      return;
+    }
+    _cachedProvider = p;
+    _cachedDataVersion = p.dataVersion;
+
+    final buildingMap = <int, String>{};
+    final buildingIdMap = <int, int>{};
+    final flatMap = <int, String>{};
+    final hasActive = <int, bool>{};
+    final hasMovedOut = <int, bool>{};
+    final pendingMap = <int, double>{};
+
+    for (final lease in p.leases) {
       String flatNo = lease.flatNumber ?? '';
       String bldName = lease.buildingName ?? '';
       int? bldId = lease.buildingId;
@@ -59,26 +75,67 @@ class _TenantsScreenState extends State<TenantsScreen> {
         }
       }
       if (lease.moveOutDate != null) {
-        tenantHasMovedOut[lease.tenantId] = true;
-        if (tenantHasActive[lease.tenantId] != true) {
-          if (flatNo.isNotEmpty) tenantFlatMap.putIfAbsent(lease.tenantId, () => flatNo);
-          if (bldName.isNotEmpty) tenantBuildingMap.putIfAbsent(lease.tenantId, () => bldName);
-          if (bldId != null) tenantBuildingIdMap.putIfAbsent(lease.tenantId, () => bldId!);
+        hasMovedOut[lease.tenantId] = true;
+        if (hasActive[lease.tenantId] != true) {
+          if (flatNo.isNotEmpty) flatMap.putIfAbsent(lease.tenantId, () => flatNo);
+          if (bldName.isNotEmpty) {
+            buildingMap.putIfAbsent(lease.tenantId, () => bldName);
+          }
+          if (bldId != null) {
+            buildingIdMap.putIfAbsent(lease.tenantId, () => bldId!);
+          }
         }
         continue;
       }
-      tenantHasActive[lease.tenantId] = true;
-      tenantPendingMap[lease.tenantId] =
-          (tenantPendingMap[lease.tenantId] ?? 0) +
+      hasActive[lease.tenantId] = true;
+      pendingMap[lease.tenantId] =
+          (pendingMap[lease.tenantId] ?? 0) +
               p.computeLeaseDues(lease).pendingRent;
-      tenantFlatMap[lease.tenantId] = flatNo;
-      tenantBuildingMap[lease.tenantId] = bldName;
-      if (bldId != null) tenantBuildingIdMap[lease.tenantId] = bldId;
+      flatMap[lease.tenantId] = flatNo;
+      buildingMap[lease.tenantId] = bldName;
+      if (bldId != null) buildingIdMap[lease.tenantId] = bldId;
     }
 
-    bool isTenantMovedOut(int tenantId) =>
-        tenantHasActive[tenantId] != true && tenantHasMovedOut[tenantId] == true;
+    _tenantBuildingMap = buildingMap;
+    _tenantBuildingIdMap = buildingIdMap;
+    _tenantFlatMap = flatMap;
+    _tenantHasActive = hasActive;
+    _tenantHasMovedOut = hasMovedOut;
+    _tenantPendingMap = pendingMap;
 
+    var active = 0;
+    var movedOut = 0;
+    for (final t in p.tenants) {
+      final id = t.id;
+      if (id == null) continue;
+      if (_isTenantMovedOut(id)) {
+        movedOut++;
+      } else {
+        active++;
+      }
+    }
+    _activeCount = active;
+    _movedOutCount = movedOut;
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.watch<AppProvider>();
+    _ensureTenantSummaryCache(p);
+
+    final tenantBuildingMap = _tenantBuildingMap;
+    final tenantBuildingIdMap = _tenantBuildingIdMap;
+    final tenantFlatMap = _tenantFlatMap;
+    final tenantPendingMap = _tenantPendingMap;
+    final isTenantMovedOut = _isTenantMovedOut;
+
+    final q = _searchCtrl.text.trim().toLowerCase();
     var filtered = p.tenants.where((t) {
       if (t.id == null) return false;
       final movedOut = isTenantMovedOut(t.id!);
@@ -87,8 +144,7 @@ class _TenantsScreenState extends State<TenantsScreen> {
           (tenantBuildingIdMap[t.id] ?? -1) != _filterBuilding) {
         return false;
       }
-      if (_searchCtrl.text.isNotEmpty) {
-        final q = _searchCtrl.text.toLowerCase();
+      if (q.isNotEmpty) {
         final matchesDocument = t.documents.any(
           (d) =>
               (d['name'] ?? '').toLowerCase().contains(q) ||
@@ -121,16 +177,13 @@ class _TenantsScreenState extends State<TenantsScreen> {
       }
     });
 
-    final activeCount = p.tenants
-        .where((t) => t.id != null && !isTenantMovedOut(t.id!))
-        .length;
-    final movedOutCount = p.tenants
-        .where((t) => t.id != null && isTenantMovedOut(t.id!))
-        .length;
+    final activeCount = _activeCount;
+    final movedOutCount = _movedOutCount;
 
     return Scaffold(
       appBar: const AppHeaderBar(
         title: 'Tenants',
+        showBackButton: false,
         showAccount: true,
       ),
       body: p.loading && p.tenants.isEmpty
@@ -159,8 +212,6 @@ class _TenantsScreenState extends State<TenantsScreen> {
                     context,
                     child: Column(
                       children: [
-                        if (p.refreshing && p.tenants.isNotEmpty)
-                          const BrandedProgressBar(height: 2),
                         Expanded(
                           child: LayoutBuilder(
                             builder: (ctx, constraints) {
@@ -558,7 +609,7 @@ class _TenantsScreenState extends State<TenantsScreen> {
                   if (ctx.mounted) {
                     ScaffoldMessenger.of(ctx).showSnackBar(
                       SnackBar(
-                        content: Text(e.toString()),
+                        content: Text(ErrorMapper.friendly(e, action: 'delete tenant')),
                         backgroundColor: AppTheme.danger,
                       ),
                     );

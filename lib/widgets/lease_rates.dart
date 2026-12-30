@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../theme.dart';
+import '../utils/error_mapper.dart';
 import '../utils/date_formatters.dart';
 import '../utils/rent_calculator.dart';
 
@@ -247,7 +248,7 @@ class _RateState extends State<_RateForm> {
                     } catch (e) {
                       if (mounted) {
                         setState(() {
-                          failure = e.toString();
+                          failure = ErrorMapper.friendly(e, action: 'update rent');
                           busy = false;
                         });
                       }

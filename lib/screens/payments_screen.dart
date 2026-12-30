@@ -38,6 +38,19 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
   int _visibleLimit = _pageSize;
   int? _sharingId;
 
+  // Memoized derived payment periods & filtered list keyed by AppProvider.dataVersion.
+  AppProvider? _cachedProvider;
+  int _cachedPeriodVersion = -1;
+  List<({String key, String label})> _cachedPeriods = const [];
+
+  int _cachedFilterVersion = -1;
+  String _cachedQuery = '';
+  String _cachedStatus = '';
+  String _cachedPeriod = '';
+  _PaymentSort _cachedSort = _PaymentSort.latestFirst;
+  List<RentPayment> _cachedFiltered = const [];
+  double _cachedFilteredTotal = 0;
+
   @override
   void dispose() {
     _searchCtrl.dispose();
@@ -54,6 +67,12 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
   String _formatDateHeader(String isoDate) => DateFormatters.formatDate(isoDate);
 
   List<({String key, String label})> _periodOptions(AppProvider p) {
+    if (identical(_cachedProvider, p) &&
+        _cachedPeriodVersion == p.dataVersion) {
+      return _cachedPeriods;
+    }
+    _cachedProvider = p;
+    _cachedPeriodVersion = p.dataVersion;
     final seen = <String>{};
     final items = <({int year, int month, String key, String label})>[];
     for (final pmt in p.payments) {
@@ -72,9 +91,10 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
       if (yCmp != 0) return yCmp;
       return b.month.compareTo(a.month);
     });
-    return [
+    _cachedPeriods = [
       for (final item in items) (key: item.key, label: item.label),
     ];
+    return _cachedPeriods;
   }
 
   ({String label, Color color}) _statusInfo(RentPayment payment) {
@@ -797,19 +817,47 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
     );
   }
 
+  ({List<RentPayment> items, double total}) _getFilteredPayments(AppProvider p) {
+    final q = _searchCtrl.text;
+    if (identical(_cachedProvider, p) &&
+        _cachedFilterVersion == p.dataVersion &&
+        _cachedQuery == q &&
+        _cachedStatus == _statusFilter &&
+        _cachedPeriod == _periodFilter &&
+        _cachedSort == _sort) {
+      return (items: _cachedFiltered, total: _cachedFilteredTotal);
+    }
+    _cachedProvider = p;
+    _cachedFilterVersion = p.dataVersion;
+    _cachedQuery = q;
+    _cachedStatus = _statusFilter;
+    _cachedPeriod = _periodFilter;
+    _cachedSort = _sort;
+    final items = _filteredPayments(p);
+    var total = 0.0;
+    for (final item in items) {
+      total += item.amountPaid;
+    }
+    _cachedFiltered = items;
+    _cachedFilteredTotal = total;
+    return (items: items, total: total);
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.watch<AppProvider>();
-    final filtered = _filteredPayments(p);
+    final filteredResult = _getFilteredPayments(p);
+    final filtered = filteredResult.items;
     final visible = filtered.take(_visibleLimit).toList();
     final hasMore = visible.length < filtered.length;
-    final filteredTotal = filtered.fold<double>(0, (s, item) => s + item.amountPaid);
+    final filteredTotal = filteredResult.total;
     final periods = _periodOptions(p);
     final activePeriod = periods.any((e) => e.key == _periodFilter) ? _periodFilter : 'all';
 
     return Scaffold(
       appBar: const AppHeaderBar(
         title: 'Payments',
+        showBackButton: false,
         showAccount: true,
       ),
       body: p.loading && p.payments.isEmpty
@@ -836,8 +884,6 @@ class _PaymentsScreenState extends State<PaymentsScreen> {
                     context,
                     child: Column(
                       children: [
-                        if (p.refreshing && p.payments.isNotEmpty)
-                          const BrandedProgressBar(height: 2),
                         Expanded(
                           child: LayoutBuilder(
                             builder: (ctx, constraints) {

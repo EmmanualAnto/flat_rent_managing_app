@@ -93,7 +93,10 @@ class _ConfigErrorApp extends StatelessWidget {
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  @visibleForTesting
+  final bool enableSplash;
+
+  const MyApp({super.key, this.enableSplash = true});
 
   @override
   Widget build(BuildContext context) {
@@ -106,7 +109,21 @@ class MyApp extends StatelessWidget {
         title: 'Flat Rent Manager',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.theme,
-        home: const ExitConfirmationScope(child: RootGate()),
+        builder: (context, child) => GestureDetector(
+          behavior: HitTestBehavior.translucent,
+          onTap: () {
+            final currentFocus = FocusManager.instance.primaryFocus;
+            if (currentFocus != null &&
+                currentFocus.context != null &&
+                currentFocus is! FocusScopeNode) {
+              currentFocus.unfocus();
+            }
+          },
+          child: child ?? const SizedBox.shrink(),
+        ),
+        home: ExitConfirmationScope(
+          child: RootGate(enableSplash: enableSplash),
+        ),
       ),
     );
   }

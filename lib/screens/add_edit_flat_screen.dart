@@ -3,7 +3,9 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
+import '../services/unsaved_work_guard.dart';
 import '../theme.dart';
+import '../utils/error_mapper.dart';
 import '../widgets/app_header_bar.dart';
 import '../widgets/loading_button.dart';
 
@@ -20,8 +22,17 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
   final _form = GlobalKey<FormState>();
   final _flatNoCtrl = TextEditingController();
   final _floorCtrl = TextEditingController();
+  final _dirtyTracker = DirtyFormTracker();
+  String _initFlatNo = '';
+  String _initFloor = '';
   int? _buildingId;
   bool get editing => widget.flat != null;
+
+  void _syncDirty() {
+    _dirtyTracker.setDirty(
+      _flatNoCtrl.text != _initFlatNo || _floorCtrl.text != _initFloor,
+    );
+  }
 
   @override
   void initState() {
@@ -32,10 +43,15 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
       _flatNoCtrl.text = flat.flatNumber;
       _floorCtrl.text = flat.floor;
     }
+    _initFlatNo = _flatNoCtrl.text;
+    _initFloor = _floorCtrl.text;
+    _flatNoCtrl.addListener(_syncDirty);
+    _floorCtrl.addListener(_syncDirty);
   }
 
   @override
   void dispose() {
+    _dirtyTracker.dispose();
     _flatNoCtrl.dispose();
     _floorCtrl.dispose();
     super.dispose();
@@ -50,6 +66,22 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
       return;
     }
     final p = context.read<AppProvider>();
+    final trimmedFlatNo = _flatNoCtrl.text.trim();
+    final duplicate = p.flats.any(
+      (existing) =>
+          existing.buildingId == _buildingId &&
+          existing.id != widget.flat?.id &&
+          existing.flatNumber.trim().toLowerCase() == trimmedFlatNo.toLowerCase(),
+    );
+    if (duplicate) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Flat "$trimmedFlatNo" already exists in this building.'),
+          backgroundColor: AppTheme.danger,
+        ),
+      );
+      return;
+    }
     final selectedBuilding = p.getBuilding(_buildingId!);
     final f = Flat(
       id: widget.flat?.id,
@@ -61,12 +93,15 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
       tenant: widget.flat?.tenant,
     );
     final messenger = ScaffoldMessenger.of(context);
+    final releasePending = UnsavedWorkGuard.markPending();
     try {
       if (editing) {
         await p.updateFlat(f);
       } else {
         await p.addFlat(f);
       }
+      _dirtyTracker.setDirty(false);
+      releasePending();
       if (!mounted) return;
       Navigator.pop(context, true);
       messenger.showSnackBar(
@@ -80,10 +115,13 @@ class _AddEditFlatScreenState extends State<AddEditFlatScreen> {
         ),
       );
     } catch (e) {
+      releasePending();
       if (!mounted) return;
       messenger.showSnackBar(
         SnackBar(
-          content: Text(e.toString()),
+          content: Text(
+            ErrorMapper.friendly(e, action: editing ? 'update flat' : 'add flat'),
+          ),
           backgroundColor: AppTheme.danger,
         ),
       );

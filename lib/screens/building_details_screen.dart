@@ -5,6 +5,7 @@ import '../providers/app_provider.dart';
 import '../responsive.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
+import '../utils/error_mapper.dart';
 import '../widgets/app_fab.dart';
 import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
@@ -508,7 +509,7 @@ class BuildingDetailsScreen extends StatelessWidget {
                   if (ctx.mounted) {
                     ScaffoldMessenger.of(ctx).showSnackBar(
                       SnackBar(
-                        content: Text(e.toString()),
+                        content: Text(ErrorMapper.friendly(e, action: 'delete')),
                         backgroundColor: AppTheme.danger,
                       ),
                     );
@@ -579,7 +580,7 @@ class BuildingDetailsScreen extends StatelessWidget {
                   if (ctx.mounted) {
                     ScaffoldMessenger.of(ctx).showSnackBar(
                       SnackBar(
-                        content: Text(e.toString()),
+                        content: Text(ErrorMapper.friendly(e, action: 'delete')),
                         backgroundColor: AppTheme.danger,
                       ),
                     );

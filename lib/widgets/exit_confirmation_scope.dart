@@ -1,11 +1,21 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../services/unsaved_work_guard.dart';
 import '../theme.dart';
 
-/// Intercepts the Android system back action when the root route would
+/// Intercepts the Android system back action **only** when the root route would
 /// otherwise close the application, showing a confirmation dialog without
 /// logging out or clearing stored data.
+///
+/// Platform behavior:
+/// - **Android native**: Shows the custom Flutter exit confirmation dialog
+///   (`No, Stay` / `Yes, Exit`) on root-route back, and blocks accidental exit
+///   while a critical operation is in flight ([UnsavedWorkGuard.hasPendingOperation]).
+/// - **Web / PWA**: Browsers do not allow custom modal exit dialogs on tab
+///   close; instead [UnsavedWorkGuard] attaches a standard browser
+///   `beforeunload` prompt only when unsaved edits or pending operations exist.
+/// - **iOS / Desktop**: App closing is controlled by the operating system.
 class ExitConfirmationScope extends StatefulWidget {
   final Widget child;
 
@@ -37,7 +47,22 @@ class _ExitConfirmationScopeState extends State<ExitConfirmationScope> {
 
   Future<void> _handleRootBack() async {
     if (_dialogOpen || !mounted) return;
-    if (Navigator.of(context).canPop()) return;
+    // Never intercept ordinary back navigation when a secondary route or modal
+    // is active above the root route.
+    if (Navigator.of(context).canPop() ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+
+    if (UnsavedWorkGuard.hasPendingOperation) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Please wait for the current operation to finish.'),
+          backgroundColor: AppTheme.warning,
+        ),
+      );
+      return;
+    }
 
     _dialogOpen = true;
     bool shouldExit = false;

@@ -103,7 +103,12 @@ class R {
       return showModalBottomSheet<T>(
         context: context,
         isScrollControlled: true,
-        builder: builder,
+        builder: (sheetCtx) => Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(sheetCtx).bottom,
+          ),
+          child: builder(sheetCtx),
+        ),
       );
     }
     return showDialog<T>(

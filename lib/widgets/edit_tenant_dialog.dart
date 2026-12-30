@@ -3,9 +3,11 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
+import '../services/unsaved_work_guard.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
+import '../utils/error_mapper.dart';
 import 'app_header_bar.dart';
 import 'document_attachments.dart';
 import 'loading_button.dart';
@@ -57,6 +59,27 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
   final Set<String> _removedDocIds = <String>{};
   late List<Map<String, dynamic>> _selectedAmenities;
   bool _saving = false;
+  final _dirtyTracker = DirtyFormTracker();
+  String _initName = '';
+  String _initPhone = '';
+  String _initPhone2 = '';
+  String _initKseb = '';
+  String _initAddress = '';
+  String _initAdvance = '';
+  String _initDeposit = '';
+
+  void _syncDirty() {
+    _dirtyTracker.setDirty(
+      _documentsChanged ||
+          _nameCtrl.text != _initName ||
+          _phoneCtrl.text != _initPhone ||
+          _phone2Ctrl.text != _initPhone2 ||
+          _ksebCtrl.text != _initKseb ||
+          _addressCtrl.text != _initAddress ||
+          _advanceCtrl.text != _initAdvance ||
+          _depositCtrl.text != _initDeposit,
+    );
+  }
 
   static const Map<String, IconData> _amenityIcons = {
     'fan': Icons.wind_power,
@@ -151,6 +174,24 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
       _leaseEnd = _parseDate(active.leaseEnd) ??
           (_leaseStart ?? DateTime.now()).add(const Duration(days: 330));
     }
+    _initName = _nameCtrl.text;
+    _initPhone = _phoneCtrl.text;
+    _initPhone2 = _phone2Ctrl.text;
+    _initKseb = _ksebCtrl.text;
+    _initAddress = _addressCtrl.text;
+    _initAdvance = _advanceCtrl.text;
+    _initDeposit = _depositCtrl.text;
+    for (final c in [
+      _nameCtrl,
+      _phoneCtrl,
+      _phone2Ctrl,
+      _ksebCtrl,
+      _addressCtrl,
+      _advanceCtrl,
+      _depositCtrl,
+    ]) {
+      c.addListener(_syncDirty);
+    }
   }
 
   DateTime? _parseDate(String raw) => DateFormatters.tryParseDate(raw);
@@ -164,6 +205,7 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
 
   @override
   void dispose() {
+    _dirtyTracker.dispose();
     _nameCtrl.dispose();
     _phoneCtrl.dispose();
     _phone2Ctrl.dispose();
@@ -302,6 +344,7 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
         : null;
 
     setState(() => _saving = true);
+    final releasePending = UnsavedWorkGuard.markPending();
     final p = context.read<AppProvider>();
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -349,6 +392,8 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
       );
 
       if (!mounted) return;
+      _dirtyTracker.setDirty(false);
+      releasePending();
       Navigator.pop(context, true);
       messenger.showSnackBar(
         SnackBar(
@@ -359,11 +404,12 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
         ),
       );
     } catch (e) {
+      releasePending();
       if (!mounted) return;
       setState(() => _saving = false);
       messenger.showSnackBar(
         SnackBar(
-          content: Text(e.toString()),
+          content: Text(ErrorMapper.friendly(e, action: 'update tenant')),
           backgroundColor: AppTheme.danger,
         ),
       );
@@ -378,8 +424,10 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
     final pastLeaseCount =
         p.getLeasesByTenant(widget.tenantId).where((l) => l.moveOutDate != null).length;
 
-    return Scaffold(
-      appBar: const AppHeaderBar(title: 'Edit Tenant'),
+    return PopScope<Object?>(
+      canPop: !_saving,
+      child: Scaffold(
+        appBar: const AppHeaderBar(title: 'Edit Tenant'),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
@@ -567,7 +615,9 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                                   validator: (v) {
                                     if (v == null || v.trim().isEmpty) return null;
                                     final n = int.tryParse(v.trim());
-                                    if (n == null || n < 0) return 'Invalid';
+                                    if (n == null || n < 0 || n > 1200) {
+                                      return 'Enter 0–1200 months';
+                                    }
                                     return null;
                                   },
                                 ),
@@ -576,7 +626,9 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                               Expanded(
                                 child: TextFormField(
                                   controller: _depositCtrl,
-                                  keyboardType: TextInputType.number,
+                                  keyboardType: const TextInputType.numberWithOptions(
+                                    decimal: true,
+                                  ),
                                   textInputAction: TextInputAction.done,
                                   decoration: const InputDecoration(
                                     labelText: 'Security Deposit (₹)',
@@ -585,7 +637,13 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                                   validator: (v) {
                                     if (v == null || v.trim().isEmpty) return null;
                                     final n = double.tryParse(v.trim());
-                                    if (n == null || n < 0) return 'Invalid';
+                                    if (n == null ||
+                                        !n.isFinite ||
+                                        n < 0 ||
+                                        n >= 10000000000 ||
+                                        (n * 100).roundToDouble() != n * 100) {
+                                      return 'Enter a valid amount';
+                                    }
                                     return null;
                                   },
                                 ),
@@ -735,6 +793,7 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
                           }
                           _documents = docs;
                           _documentsChanged = true;
+                          _syncDirty();
                         });
                       },
                     ),
@@ -752,6 +811,7 @@ class _EditTenantScreenState extends State<EditTenantScreen> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

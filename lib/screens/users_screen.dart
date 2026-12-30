@@ -8,22 +8,21 @@ import '../services/api_service.dart';
 import '../services/data_store.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
+import '../utils/error_mapper.dart';
+import '../utils/password_validator.dart';
 import '../widgets/app_fab.dart';
 import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/loading_button.dart';
 import '../widgets/screen_skeletons.dart';
 
-/// Pulls the human readable message out of a failed RPC or local demo call.
-String _errorText(Object e, String fallback) {
-  if (e is PostgrestException && e.message.isNotEmpty) return e.message;
-  if (e is ArgumentError && e.message != null) return e.message.toString();
-  if (e is StateError && e.message.isNotEmpty) return e.message;
-  return fallback;
-}
+/// Pulls a customer-friendly message out of a failed RPC or local demo call.
+String _errorText(Object e, String fallback) =>
+    ErrorMapper.friendly(e, action: fallback.toLowerCase());
 
 class UsersScreen extends StatefulWidget {
-  const UsersScreen({super.key});
+  final bool isRootTab;
+  const UsersScreen({super.key, this.isRootTab = false});
 
   @override
   State<UsersScreen> createState() => _UsersScreenState();
@@ -107,7 +106,11 @@ class _UsersScreenState extends State<UsersScreen> {
                   controller: password,
                   obscureText: true,
                   textInputAction: TextInputAction.done,
-                  decoration: const InputDecoration(labelText: 'Password *'),
+                  decoration: const InputDecoration(
+                    labelText: 'Password *',
+                    helperText: PasswordValidator.helperText,
+                    helperMaxLines: 2,
+                  ),
                 ),
                 const SizedBox(height: 12),
                 DropdownButtonFormField<String>(
@@ -135,10 +138,32 @@ class _UsersScreenState extends State<UsersScreen> {
               height: 44,
               busy: saving,
               onPressed: () async {
-                if (username.text.trim().isEmpty || password.text.isEmpty) {
+                final u = username.text.trim();
+                if (u.isEmpty || password.text.isEmpty) {
                   ScaffoldMessenger.of(ctx).showSnackBar(
                     const SnackBar(
-                      content: Text('Username and password are required'),
+                      content: Text('Username and password are required.'),
+                      backgroundColor: AppTheme.danger,
+                    ),
+                  );
+                  return;
+                }
+                if (!RegExp(r'^[A-Za-z0-9._-]{3,32}$').hasMatch(u)) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Username must be 3–32 characters (letters, numbers, dot, dash, or underscore).',
+                      ),
+                      backgroundColor: AppTheme.danger,
+                    ),
+                  );
+                  return;
+                }
+                final passwordError = PasswordValidator.validate(password.text);
+                if (passwordError != null) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    SnackBar(
+                      content: Text(passwordError),
                       backgroundColor: AppTheme.danger,
                     ),
                   );
@@ -250,6 +275,8 @@ class _UsersScreenState extends State<UsersScreen> {
                   textInputAction: TextInputAction.done,
                   decoration: const InputDecoration(
                     labelText: 'Reset password (optional)',
+                    helperText: PasswordValidator.helperText,
+                    helperMaxLines: 2,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -280,6 +307,19 @@ class _UsersScreenState extends State<UsersScreen> {
               height: 44,
               busy: saving,
               onPressed: () async {
+                final passwordError = PasswordValidator.validate(
+                  password.text,
+                  required: false,
+                );
+                if (passwordError != null) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(
+                    SnackBar(
+                      content: Text(passwordError),
+                      backgroundColor: AppTheme.danger,
+                    ),
+                  );
+                  return;
+                }
                 setDlg(() => saving = true);
                 final ok = await _updateUser(
                   user['id'] as int,
@@ -427,6 +467,7 @@ class _UsersScreenState extends State<UsersScreen> {
     return Scaffold(
       appBar: AppHeaderBar(
         title: 'Users',
+        showBackButton: !widget.isRootTab,
         showAccount: true,
         actions: [
           IconButton(

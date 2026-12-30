@@ -230,8 +230,20 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.byType(FadeTransition), findsNothing);
-    expect(find.byType(Opacity), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AppShimmer),
+        matching: find.byType(FadeTransition),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byType(AppShimmer),
+        matching: find.byType(Opacity),
+      ),
+      findsNothing,
+    );
 
     await tester.pumpWidget(_wrap(const Scaffold(body: SizedBox.shrink())));
     await tester.pump();

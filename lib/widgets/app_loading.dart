@@ -26,6 +26,7 @@ class AppShimmer extends StatefulWidget {
 class _AppShimmerState extends State<AppShimmer>
     with SingleTickerProviderStateMixin {
   AnimationController? _ctrl;
+  Animation<double>? _opacityAnim;
 
   bool get _shouldAnimate {
     if (!widget.active) return false;
@@ -41,13 +42,18 @@ class _AppShimmerState extends State<AppShimmer>
 
   void _syncController() {
     if (_shouldAnimate) {
-      _ctrl ??= AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 1350),
-      )..repeat(reverse: true);
+      if (_ctrl == null) {
+        final ctrl = AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: 1350),
+        )..repeat(reverse: true);
+        _ctrl = ctrl;
+        _opacityAnim = Tween<double>(begin: 0.58, end: 1.0).animate(ctrl);
+      }
     } else {
       _ctrl?.dispose();
       _ctrl = null;
+      _opacityAnim = null;
     }
   }
 
@@ -71,16 +77,14 @@ class _AppShimmerState extends State<AppShimmer>
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = _ctrl;
-    if (ctrl == null) {
+    final anim = _opacityAnim;
+    if (anim == null) {
       return widget.child;
     }
-    return AnimatedBuilder(
-      animation: ctrl,
-      builder: (_, child) {
-        final opacity = 0.58 + (ctrl.value * 0.42);
-        return Opacity(opacity: opacity, child: child);
-      },
+    // Use FadeTransition (composited RenderAnimatedOpacity) rather than
+    // AnimatedBuilder + Opacity to avoid 60fps offscreen saveLayer allocations.
+    return FadeTransition(
+      opacity: anim,
       child: widget.child,
     );
   }

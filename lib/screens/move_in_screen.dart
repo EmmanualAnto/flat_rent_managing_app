@@ -3,9 +3,11 @@ import 'package:provider/provider.dart';
 import '../models/flat_model.dart';
 import '../providers/app_provider.dart';
 import '../responsive.dart';
+import '../services/unsaved_work_guard.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
+import '../utils/error_mapper.dart';
 import '../widgets/app_header_bar.dart';
 import '../widgets/app_loading.dart';
 import '../widgets/document_attachments.dart';
@@ -129,8 +131,25 @@ class _MoveInScreenState extends State<MoveInScreen> {
     'guard': Icons.security,
   };
 
+  final _dirtyTracker = DirtyFormTracker();
+
+  void _syncDirty() {
+    _dirtyTracker.setDirty(
+      _nameCtrl.text.trim().isNotEmpty ||
+          _phoneCtrl.text.trim().isNotEmpty ||
+          _phone2Ctrl.text.trim().isNotEmpty ||
+          _ksebCtrl.text.trim().isNotEmpty ||
+          _addrCtrl.text.trim().isNotEmpty ||
+          _rentCtrl.text.trim().isNotEmpty ||
+          _depositCtrl.text.trim().isNotEmpty ||
+          _documents.isNotEmpty ||
+          _selectedAmenities.isNotEmpty,
+    );
+  }
+
   @override
   void dispose() {
+    _dirtyTracker.dispose();
     _nameCtrl.dispose();
     _phoneCtrl.dispose();
     _phone2Ctrl.dispose();
@@ -147,6 +166,17 @@ class _MoveInScreenState extends State<MoveInScreen> {
   @override
   void initState() {
     super.initState();
+    for (final c in [
+      _nameCtrl,
+      _phoneCtrl,
+      _phone2Ctrl,
+      _ksebCtrl,
+      _addrCtrl,
+      _rentCtrl,
+      _depositCtrl,
+    ]) {
+      c.addListener(_syncDirty);
+    }
     if (widget.buildingId != null && widget.flatId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -278,27 +308,34 @@ class _MoveInScreenState extends State<MoveInScreen> {
       );
       return;
     }
-    final advanceMonths = int.tryParse(_advanceMonthsCtrl.text.trim()) ?? 0;
-    if (advanceMonths < 0) {
+    final advanceRaw = _advanceMonthsCtrl.text.trim();
+    final advanceMonths = advanceRaw.isEmpty ? 0 : int.tryParse(advanceRaw);
+    if (advanceMonths == null || advanceMonths < 0 || advanceMonths > 1200) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Advance months cannot be negative'),
+          content: Text('Advance months must be a whole number between 0 and 1200.'),
           backgroundColor: AppTheme.danger,
         ),
       );
       return;
     }
-    final securityDeposit = double.tryParse(_depositCtrl.text.trim()) ?? 0;
-    if (securityDeposit < 0) {
+    final depositRaw = _depositCtrl.text.trim();
+    final securityDeposit = depositRaw.isEmpty ? 0.0 : double.tryParse(depositRaw);
+    if (securityDeposit == null ||
+        !securityDeposit.isFinite ||
+        securityDeposit < 0 ||
+        securityDeposit >= 10000000000 ||
+        (securityDeposit * 100).roundToDouble() != securityDeposit * 100) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Security deposit cannot be negative'),
+          content: Text('Enter a valid security deposit amount (up to 2 decimal places).'),
           backgroundColor: AppTheme.danger,
         ),
       );
       return;
     }
     setState(() => _saving = true);
+    final releasePending = UnsavedWorkGuard.markPending();
     try {
       final tenant = Tenant(
         name: _nameCtrl.text.trim(),
@@ -325,6 +362,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
         buildingId: existingFlat?.buildingId,
       );
       await p.moveIn(tenant, lease);
+      _dirtyTracker.setDirty(false);
       if (!mounted) return;
       Navigator.pop(context, true);
       messenger.showSnackBar(
@@ -350,14 +388,13 @@ class _MoveInScreenState extends State<MoveInScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              'Could not complete move-in (${e.runtimeType}). Please check your connection and try again.',
-            ),
+            content: Text(ErrorMapper.friendly(e, action: 'complete move-in')),
             backgroundColor: AppTheme.danger,
           ),
         );
       }
     } finally {
+      releasePending();
       if (mounted) setState(() => _saving = false);
     }
   }
@@ -407,10 +444,12 @@ class _MoveInScreenState extends State<MoveInScreen> {
       vacantFlats.retainWhere((f) => f.buildingId == _buildingId);
     }
 
-    return Scaffold(
-      appBar: AppHeaderBar(
-        title: _step == 0 ? 'Move In — Select Flat' : 'Move In — Details',
-      ),
+    return PopScope<Object?>(
+      canPop: !_saving,
+      child: Scaffold(
+        appBar: AppHeaderBar(
+          title: _step == 0 ? 'Move In — Select Flat' : 'Move In — Details',
+        ),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
@@ -436,6 +475,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

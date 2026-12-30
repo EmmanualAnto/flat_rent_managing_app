@@ -8,6 +8,7 @@ import '../services/receipt_service.dart';
 import '../services/whatsapp_helper.dart';
 import '../theme.dart';
 import '../utils/date_formatters.dart';
+import '../utils/error_mapper.dart';
 import '../widgets/app_header_bar.dart';
 import '../widgets/document_attachments.dart';
 import '../widgets/edit_tenant_dialog.dart';
@@ -690,7 +691,7 @@ class TenantDetailsScreen extends StatelessWidget {
           if (ctx.mounted) {
             ScaffoldMessenger.of(ctx).showSnackBar(
               SnackBar(
-                content: Text(e.toString()),
+                content: Text(ErrorMapper.friendly(e)),
                 backgroundColor: AppTheme.danger,
               ),
             );
@@ -763,7 +764,7 @@ class TenantDetailsScreen extends StatelessWidget {
                   if (ctx.mounted) {
                     ScaffoldMessenger.of(ctx).showSnackBar(
                       SnackBar(
-                        content: Text(e.toString()),
+                        content: Text(ErrorMapper.friendly(e)),
                         backgroundColor: AppTheme.danger,
                       ),
                     );
