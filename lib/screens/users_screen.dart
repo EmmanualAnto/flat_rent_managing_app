@@ -22,15 +22,30 @@ String _errorText(Object e, String fallback) =>
 
 class UsersScreen extends StatefulWidget {
   final bool isRootTab;
-  const UsersScreen({super.key, this.isRootTab = false});
+  final ApiService? api;
+  final DataStore? store;
+
+  const UsersScreen({
+    super.key,
+    this.isRootTab = false,
+    this.api,
+    this.store,
+  });
 
   @override
   State<UsersScreen> createState() => _UsersScreenState();
 }
 
+enum _UserUpdateOutcome {
+  updated,
+  selfPasswordUpdated,
+  sessionExpired,
+  failed,
+}
+
 class _UsersScreenState extends State<UsersScreen> {
-  final ApiService _api = ApiService();
-  final DataStore _store = DataStore();
+  late final ApiService _api = widget.api ?? ApiService();
+  late final DataStore _store = widget.store ?? DataStore();
   List<dynamic> _users = [];
   bool _loading = true;
   String? _error;
@@ -41,7 +56,40 @@ class _UsersScreenState extends State<UsersScreen> {
     _load();
   }
 
-  Future<void> _load() async {
+  static bool _isSessionExpiredError(Object e) {
+    if (AppConfig.isDemoMode) return false;
+    if (e is PostgrestException) {
+      final code = (e.code ?? '').toUpperCase();
+      if (code == '42501' || code == '403') return false;
+      if (const {'28000', '401', 'PGRST301', 'PGRST302'}.contains(code)) {
+        return true;
+      }
+      final msg = e.message.toLowerCase();
+      return msg.contains('session') ||
+          msg.contains('expired') ||
+          msg.contains('revoked') ||
+          msg.contains('not authenticated') ||
+          msg.contains('unauthorized') ||
+          msg.contains('invalid token');
+    }
+    return false;
+  }
+
+  Future<void> _redirectToLogin({
+    required String notice,
+    required bool isError,
+  }) async {
+    if (!mounted) return;
+    final auth = context.read<AuthProvider>();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.clearSnackBars();
+    if (!widget.isRootTab) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+    await auth.requireReauthentication(notice: notice, isError: isError);
+  }
+
+  Future<void> _load({bool showErrorSnackBar = true}) async {
     setState(() {
       _loading = true;
       _error = null;
@@ -57,156 +105,57 @@ class _UsersScreenState extends State<UsersScreen> {
       });
     } catch (e) {
       if (!mounted) return;
+      if (_isSessionExpiredError(e)) {
+        await _redirectToLogin(
+          notice: 'Your session expired. Please sign in again.',
+          isError: true,
+        );
+        return;
+      }
       final status = e.toString();
       final pgCode = e is PostgrestException ? (e.code ?? '') : '';
       final message = (pgCode == '42501' || status.contains('403'))
           ? 'Admin access required for this page'
-          : (pgCode == '28000' || status.contains('401'))
-              ? 'Session expired — please sign in again'
-              : 'Failed to load users — check your connection';
+          : 'Failed to load users — check your connection';
       setState(() {
         _loading = false;
         _error = message;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message), backgroundColor: AppTheme.danger),
-      );
+      if (showErrorSnackBar) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(content: Text(message), backgroundColor: AppTheme.danger),
+          );
+      }
     }
   }
 
   Future<void> _showAddDialog() async {
-    final username = TextEditingController();
-    final name = TextEditingController();
-    final password = TextEditingController();
-    String role = 'user';
-    bool saving = false;
-    await showDialog<void>(
+    final res = await showDialog<String>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Add User'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: username,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(labelText: 'Username *'),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: name,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(labelText: 'Name (optional)'),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: password,
-                  obscureText: true,
-                  textInputAction: TextInputAction.done,
-                  decoration: const InputDecoration(
-                    labelText: 'Password *',
-                    helperText: PasswordValidator.helperText,
-                    helperMaxLines: 2,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: role,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Role'),
-                  items: const [
-                    DropdownMenuItem(value: 'user', child: Text('User')),
-                    DropdownMenuItem(value: 'admin', child: Text('Admin')),
-                  ],
-                  onChanged: saving ? null : (v) => setDlg(() => role = v ?? 'user'),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: saving ? null : () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            LoadingButton(
-              label: 'Create',
-              loadingLabel: 'Adding user...',
-              expanded: false,
-              height: 44,
-              busy: saving,
-              onPressed: () async {
-                final u = username.text.trim();
-                if (u.isEmpty || password.text.isEmpty) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(
-                      content: Text('Username and password are required.'),
-                      backgroundColor: AppTheme.danger,
-                    ),
-                  );
-                  return;
-                }
-                if (!RegExp(r'^[A-Za-z0-9._-]{3,32}$').hasMatch(u)) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Username must be 3–32 characters (letters, numbers, dot, dash, or underscore).',
-                      ),
-                      backgroundColor: AppTheme.danger,
-                    ),
-                  );
-                  return;
-                }
-                final passwordError = PasswordValidator.validate(password.text);
-                if (passwordError != null) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    SnackBar(
-                      content: Text(passwordError),
-                      backgroundColor: AppTheme.danger,
-                    ),
-                  );
-                  return;
-                }
-                setDlg(() => saving = true);
-                final ok = await _createUser(
-                  username.text,
-                  name.text,
-                  password.text,
-                  role,
-                );
-                if (!ctx.mounted) return;
-                if (ok) {
-                  Navigator.pop(ctx);
-                } else {
-                  setDlg(() => saving = false);
-                }
-              },
-            ),
-          ],
-        ),
+      builder: (_) => _AddUserDialog(
+        onSubmit: (u, n, pw, r) => _createUser(u, n, pw, r),
       ),
     );
-    username.dispose();
-    name.dispose();
-    password.dispose();
+    if (!mounted) return;
+    if (res == '__session_expired__') {
+      await _redirectToLogin(
+        notice: 'Your session expired. Please sign in again.',
+        isError: true,
+      );
+    }
   }
 
-  Future<bool> _createUser(
+  Future<String?> _createUser(
     String username,
     String name,
     String password,
     String role,
   ) async {
     if (username.trim().isEmpty || password.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Username and password are required'),
-          backgroundColor: AppTheme.danger,
-        ),
-      );
-      return false;
+      return 'Username and password are required';
     }
     try {
       if (AppConfig.isDemoMode) {
@@ -224,139 +173,82 @@ class _UsersScreenState extends State<UsersScreen> {
           role: role,
         );
       }
-      await _load();
+      await _load(showErrorSnackBar: false);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('User created'),
-            backgroundColor: AppTheme.success,
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('User created'),
+              backgroundColor: AppTheme.success,
+            ),
+          );
       }
-      return true;
+      return null;
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(_errorText(e, 'Failed to create user')),
-            backgroundColor: AppTheme.danger,
-          ),
-        );
+      if (_isSessionExpiredError(e)) {
+        return '__session_expired__';
       }
-      return false;
+      return _errorText(e, 'Failed to create user');
     }
   }
 
   Future<void> _showEditDialog(dynamic user) async {
-    final name = TextEditingController(text: (user['name'] ?? '') as String);
-    final password = TextEditingController();
-    String role = (user['role'] ?? 'user') as String;
-    final isSelf = user['id'] == context.read<AuthProvider>().user?['id'];
-    bool saving = false;
-    await showDialog<void>(
+    final currentId =
+        (context.read<AuthProvider>().user?['id'] as num?)?.toInt();
+    final targetId = (user['id'] as num).toInt();
+    final isSelf = targetId == currentId;
+
+    final outcome = await showDialog<_UserUpdateOutcome>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: Text('Edit ${user['username']}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: name,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(labelText: 'Name'),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: password,
-                  obscureText: true,
-                  textInputAction: TextInputAction.done,
-                  decoration: const InputDecoration(
-                    labelText: 'Reset password (optional)',
-                    helperText: PasswordValidator.helperText,
-                    helperMaxLines: 2,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: role,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Role'),
-                  items: const [
-                    DropdownMenuItem(value: 'user', child: Text('User')),
-                    DropdownMenuItem(value: 'admin', child: Text('Admin')),
-                  ],
-                  onChanged: (isSelf || saving)
-                      ? null
-                      : (v) => setDlg(() => role = v ?? 'user'),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: saving ? null : () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            LoadingButton(
-              label: 'Save',
-              loadingLabel: 'Updating...',
-              expanded: false,
-              height: 44,
-              busy: saving,
-              onPressed: () async {
-                final passwordError = PasswordValidator.validate(
-                  password.text,
-                  required: false,
-                );
-                if (passwordError != null) {
-                  ScaffoldMessenger.of(ctx).showSnackBar(
-                    SnackBar(
-                      content: Text(passwordError),
-                      backgroundColor: AppTheme.danger,
-                    ),
-                  );
-                  return;
-                }
-                setDlg(() => saving = true);
-                final ok = await _updateUser(
-                  user['id'] as int,
-                  name.text,
-                  role,
-                  password.text,
-                );
-                if (!ctx.mounted) return;
-                if (ok) {
-                  Navigator.pop(ctx);
-                } else {
-                  setDlg(() => saving = false);
-                }
-              },
-            ),
-          ],
+      builder: (_) => _EditUserDialog(
+        username: '${user['username'] ?? ''}',
+        initialName: (user['name'] ?? '') as String,
+        initialRole: (user['role'] ?? 'user') as String,
+        isSelf: isSelf,
+        onSubmit: (name, role, password) => _updateUser(
+          targetId,
+          name,
+          role,
+          password,
+          isSelf: isSelf,
         ),
       ),
     );
-    name.dispose();
-    password.dispose();
+
+    if (!mounted) return;
+    if (outcome == _UserUpdateOutcome.selfPasswordUpdated) {
+      await _redirectToLogin(
+        notice:
+            'Password updated successfully. Please sign in with your new password.',
+        isError: false,
+      );
+    } else if (outcome == _UserUpdateOutcome.sessionExpired) {
+      await _redirectToLogin(
+        notice: 'Your session expired. Please sign in again.',
+        isError: true,
+      );
+    }
   }
 
-  Future<bool> _updateUser(
+  Future<({_UserUpdateOutcome outcome, String? error})> _updateUser(
     int id,
     String name,
     String role,
-    String password,
-  ) async {
-    final currentId = (context.read<AuthProvider>().user?['id'] as num?)?.toInt();
+    String password, {
+    required bool isSelf,
+  }) async {
+    final auth = context.read<AuthProvider>();
+    final currentId = (auth.user?['id'] as num?)?.toInt();
+    final changingPassword = password.isNotEmpty;
     try {
       if (AppConfig.isDemoMode) {
         await _store.updateDemoUser(
           id,
           name: name,
           role: role,
-          password: password.isEmpty ? null : password,
+          password: changingPassword ? password : null,
           currentAdminId: currentId,
         );
       } else {
@@ -364,29 +256,48 @@ class _UsersScreenState extends State<UsersScreen> {
           id,
           name: name,
           role: role,
-          password: password.isEmpty ? null : password,
+          password: changingPassword ? password : null,
         );
       }
-      await _load();
+
+      // Updating the currently logged-in account's password revokes all active
+      // sessions server-side (`app_admin_update_user`). Do NOT call `_load()`
+      // with the revoked token; redirect cleanly to Login with one accurate
+      // confirmation banner.
+      if (isSelf && changingPassword) {
+        return (
+          outcome: _UserUpdateOutcome.selfPasswordUpdated,
+          error: null,
+        );
+      }
+
+      if (isSelf) {
+        await auth.refreshProfile();
+      }
+      await _load(showErrorSnackBar: false);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('User updated'),
-            backgroundColor: AppTheme.success,
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                changingPassword
+                    ? 'User and password updated successfully.'
+                    : 'User updated successfully.',
+              ),
+              backgroundColor: AppTheme.success,
+            ),
+          );
       }
-      return true;
+      return (outcome: _UserUpdateOutcome.updated, error: null);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(_errorText(e, 'Failed to update user')),
-            backgroundColor: AppTheme.danger,
-          ),
-        );
+      if (_isSessionExpiredError(e)) {
+        return (outcome: _UserUpdateOutcome.sessionExpired, error: null);
       }
-      return false;
+      return (
+        outcome: _UserUpdateOutcome.failed,
+        error: _errorText(e, 'Failed to update user'),
+      );
     }
   }
 
@@ -432,26 +343,38 @@ class _UsersScreenState extends State<UsersScreen> {
                   } else {
                     await _api.deleteUser(id);
                   }
-                  await _load();
+                  await _load(showErrorSnackBar: false);
                   if (!ctx.mounted) return;
                   Navigator.pop(ctx);
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('User deleted'),
-                        backgroundColor: AppTheme.success,
-                      ),
-                    );
+                    ScaffoldMessenger.of(context)
+                      ..clearSnackBars()
+                      ..showSnackBar(
+                        const SnackBar(
+                          content: Text('User deleted'),
+                          backgroundColor: AppTheme.success,
+                        ),
+                      );
                   }
                 } catch (e) {
+                  if (_isSessionExpiredError(e)) {
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    await _redirectToLogin(
+                      notice: 'Your session expired. Please sign in again.',
+                      isError: true,
+                    );
+                    return;
+                  }
                   if (ctx.mounted) setDlg(() => deleting = false);
                   if (mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(_errorText(e, 'Failed to delete user')),
-                        backgroundColor: AppTheme.danger,
-                      ),
-                    );
+                    ScaffoldMessenger.of(context)
+                      ..clearSnackBars()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text(_errorText(e, 'Failed to delete user')),
+                          backgroundColor: AppTheme.danger,
+                        ),
+                      );
                   }
                 }
               },
@@ -673,6 +596,465 @@ class _UsersScreenState extends State<UsersScreen> {
                         ),
                       ),
       ),
+    );
+  }
+}
+
+class _AddUserDialog extends StatefulWidget {
+  final Future<String?> Function(
+    String username,
+    String name,
+    String password,
+    String role,
+  ) onSubmit;
+
+  const _AddUserDialog({required this.onSubmit});
+
+  @override
+  State<_AddUserDialog> createState() => _AddUserDialogState();
+}
+
+class _AddUserDialogState extends State<_AddUserDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _username = TextEditingController();
+  final _name = TextEditingController();
+  final _password = TextEditingController();
+  final _confirmPassword = TextEditingController();
+  String _role = 'user';
+  bool _saving = false;
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
+  String? _submitError;
+
+  @override
+  void dispose() {
+    _username.dispose();
+    _name.dispose();
+    _password.dispose();
+    _confirmPassword.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Add User'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextFormField(
+                controller: _username,
+                enabled: !_saving,
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                decoration: const InputDecoration(labelText: 'Username *'),
+                onChanged: (_) {
+                  if (_submitError != null) setState(() => _submitError = null);
+                },
+                validator: (v) {
+                  final u = (v ?? '').trim();
+                  if (u.isEmpty) return 'Username is required.';
+                  if (!RegExp(r'^[A-Za-z0-9._-]{3,32}$').hasMatch(u)) {
+                    return '3–32 characters (letters, numbers, ., -, _).';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _name,
+                enabled: !_saving,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(
+                  labelText: 'Name (optional)',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _password,
+                enabled: !_saving,
+                obscureText: _obscurePassword,
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) {
+                  if (_submitError != null) setState(() => _submitError = null);
+                },
+                decoration: InputDecoration(
+                  labelText: 'Password *',
+                  helperText: PasswordValidator.helperText,
+                  helperMaxLines: 2,
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 20,
+                    ),
+                    tooltip: _obscurePassword
+                        ? 'Show password'
+                        : 'Hide password',
+                    onPressed: _saving
+                        ? null
+                        : () => setState(
+                            () => _obscurePassword = !_obscurePassword,
+                          ),
+                  ),
+                ),
+                validator: (v) => PasswordValidator.validate(v),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _confirmPassword,
+                enabled: !_saving,
+                obscureText: _obscureConfirm,
+                textInputAction: TextInputAction.done,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) {
+                  if (_submitError != null) setState(() => _submitError = null);
+                },
+                decoration: InputDecoration(
+                  labelText: 'Confirm password *',
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureConfirm
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 20,
+                    ),
+                    tooltip: _obscureConfirm
+                        ? 'Show confirm password'
+                        : 'Hide confirm password',
+                    onPressed: _saving
+                        ? null
+                        : () => setState(
+                            () => _obscureConfirm = !_obscureConfirm,
+                          ),
+                  ),
+                ),
+                validator: (v) {
+                  if (v == null || v.isEmpty) {
+                    return 'Please confirm the password.';
+                  }
+                  if (v != _password.text) {
+                    return 'Passwords do not match.';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: _role,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Role'),
+                items: const [
+                  DropdownMenuItem(value: 'user', child: Text('User')),
+                  DropdownMenuItem(value: 'admin', child: Text('Admin')),
+                ],
+                onChanged: _saving
+                    ? null
+                    : (v) => setState(() => _role = v ?? 'user'),
+              ),
+              if (_submitError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _submitError!,
+                  style: const TextStyle(
+                    color: AppTheme.danger,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        LoadingButton(
+          label: 'Create',
+          loadingLabel: 'Adding user...',
+          expanded: false,
+          height: 44,
+          busy: _saving,
+          onPressed: () async {
+            if (!_formKey.currentState!.validate()) return;
+            setState(() {
+              _saving = true;
+              _submitError = null;
+            });
+            final err = await widget.onSubmit(
+              _username.text,
+              _name.text,
+              _password.text,
+              _role,
+            );
+            if (!context.mounted) return;
+            if (err == null) {
+              Navigator.pop(context, 'created');
+            } else if (err == '__session_expired__') {
+              Navigator.pop(context, '__session_expired__');
+            } else {
+              setState(() {
+                _saving = false;
+                _submitError = err;
+              });
+            }
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class _EditUserDialog extends StatefulWidget {
+  final String username;
+  final String initialName;
+  final String initialRole;
+  final bool isSelf;
+  final Future<({_UserUpdateOutcome outcome, String? error})> Function(
+    String name,
+    String role,
+    String password,
+  ) onSubmit;
+
+  const _EditUserDialog({
+    required this.username,
+    required this.initialName,
+    required this.initialRole,
+    required this.isSelf,
+    required this.onSubmit,
+  });
+
+  @override
+  State<_EditUserDialog> createState() => _EditUserDialogState();
+}
+
+class _EditUserDialogState extends State<_EditUserDialog> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _name = TextEditingController(
+    text: widget.initialName,
+  );
+  final _password = TextEditingController();
+  final _confirmPassword = TextEditingController();
+  late String _role = widget.initialRole;
+  bool _saving = false;
+  bool _obscurePassword = true;
+  bool _obscureConfirm = true;
+  String? _submitError;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _password.dispose();
+    _confirmPassword.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Edit ${widget.username}'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextFormField(
+                controller: _name,
+                enabled: !_saving,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(labelText: 'Name'),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _password,
+                enabled: !_saving,
+                obscureText: _obscurePassword,
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => setState(() => _submitError = null),
+                decoration: InputDecoration(
+                  labelText: 'Reset password (optional)',
+                  helperText: PasswordValidator.helperText,
+                  helperMaxLines: 2,
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscurePassword
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 20,
+                    ),
+                    tooltip: _obscurePassword
+                        ? 'Show password'
+                        : 'Hide password',
+                    onPressed: _saving
+                        ? null
+                        : () => setState(
+                            () => _obscurePassword = !_obscurePassword,
+                          ),
+                  ),
+                ),
+                validator: (v) =>
+                    PasswordValidator.validate(v, required: false),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _confirmPassword,
+                enabled: !_saving,
+                obscureText: _obscureConfirm,
+                textInputAction: TextInputAction.done,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) {
+                  if (_submitError != null) setState(() => _submitError = null);
+                },
+                decoration: InputDecoration(
+                  labelText: 'Confirm new password',
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureConfirm
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 20,
+                    ),
+                    tooltip: _obscureConfirm
+                        ? 'Show confirm password'
+                        : 'Hide confirm password',
+                    onPressed: _saving
+                        ? null
+                        : () => setState(
+                            () => _obscureConfirm = !_obscureConfirm,
+                          ),
+                  ),
+                ),
+                validator: (v) {
+                  if (_password.text.isEmpty) {
+                    if (v != null && v.isNotEmpty) {
+                      return 'Enter the new password above first.';
+                    }
+                    return null;
+                  }
+                  if (v == null || v.isEmpty) {
+                    return 'Please confirm the new password.';
+                  }
+                  if (v != _password.text) {
+                    return 'Passwords do not match.';
+                  }
+                  return null;
+                },
+              ),
+              if (widget.isSelf && _password.text.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppTheme.lavender.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(AppTheme.radiusSm),
+                    border: Border.all(color: AppTheme.lavenderBorder),
+                  ),
+                  child: const Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 16,
+                        color: AppTheme.primaryDark,
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Updating your own password will sign you out so you can sign in with your new password.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            height: 1.35,
+                            color: AppTheme.primaryDark,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: _role,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Role'),
+                items: const [
+                  DropdownMenuItem(value: 'user', child: Text('User')),
+                  DropdownMenuItem(value: 'admin', child: Text('Admin')),
+                ],
+                onChanged: (widget.isSelf || _saving)
+                    ? null
+                    : (v) => setState(() => _role = v ?? 'user'),
+              ),
+              if (_submitError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _submitError!,
+                  style: const TextStyle(
+                    color: AppTheme.danger,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        LoadingButton(
+          label: 'Save',
+          loadingLabel: 'Updating...',
+          expanded: false,
+          height: 44,
+          busy: _saving,
+          onPressed: () async {
+            if (!_formKey.currentState!.validate()) return;
+            setState(() {
+              _saving = true;
+              _submitError = null;
+            });
+            final res = await widget.onSubmit(
+              _name.text,
+              _role,
+              _password.text,
+            );
+            if (!context.mounted) return;
+            if (res.outcome == _UserUpdateOutcome.updated ||
+                res.outcome == _UserUpdateOutcome.selfPasswordUpdated ||
+                res.outcome == _UserUpdateOutcome.sessionExpired) {
+              Navigator.pop(context, res.outcome);
+            } else {
+              setState(() {
+                _saving = false;
+                _submitError = res.error ?? 'Failed to update user.';
+              });
+            }
+          },
+        ),
+      ],
     );
   }
 }

@@ -262,131 +262,212 @@ Widget _sheetActionTile({
 }
 
 Future<void> showChangePasswordDialog(BuildContext context) async {
-  final formKey = GlobalKey<FormState>();
-  final current = TextEditingController();
-  final next = TextEditingController();
-  final confirm = TextEditingController();
   final auth = context.read<AuthProvider>();
-  bool saving = false;
-  String? submitError;
-
-  await showDialog<void>(
+  final changed = await showDialog<bool>(
     context: context,
     barrierDismissible: false,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setDlg) => AlertDialog(
-        title: const Text('Change Password'),
-        content: SingleChildScrollView(
-          child: Form(
-            key: formKey,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextFormField(
-                  controller: current,
-                  obscureText: true,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'Current password',
-                    prefixIcon: Icon(Icons.lock_outline),
-                  ),
-                  validator: (v) =>
-                      v == null || v.isEmpty ? 'Enter your current password' : null,
-                  onChanged: (_) {
-                    if (submitError != null) setDlg(() => submitError = null);
-                  },
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: next,
-                  obscureText: true,
-                  textInputAction: TextInputAction.next,
-                  decoration: const InputDecoration(
-                    labelText: 'New password',
-                    helperText: PasswordValidator.helperText,
-                    helperMaxLines: 2,
-                    prefixIcon: Icon(Icons.key_outlined),
-                  ),
-                  validator: (v) => PasswordValidator.validate(v),
-                  onChanged: (_) {
-                    if (submitError != null) setDlg(() => submitError = null);
-                  },
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: confirm,
-                  obscureText: true,
-                  textInputAction: TextInputAction.done,
-                  decoration: const InputDecoration(
-                    labelText: 'Confirm new password',
-                    prefixIcon: Icon(Icons.check_circle_outline),
-                  ),
-                  validator: (v) {
-                    if (v == null || v.isEmpty) return 'Confirm your new password';
-                    if (v != next.text) return 'Passwords do not match';
-                    return null;
-                  },
-                ),
-                if (submitError != null) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    submitError!,
-                    style: const TextStyle(
-                      color: AppTheme.danger,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
+    builder: (_) => _ChangePasswordDialog(auth: auth),
+  );
+  if (changed == true && context.mounted) {
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('Password updated'),
+          backgroundColor: AppTheme.success,
+        ),
+      );
+  }
+}
+
+class _ChangePasswordDialog extends StatefulWidget {
+  final AuthProvider auth;
+  const _ChangePasswordDialog({required this.auth});
+
+  @override
+  State<_ChangePasswordDialog> createState() => _ChangePasswordDialogState();
+}
+
+class _ChangePasswordDialogState extends State<_ChangePasswordDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _current = TextEditingController();
+  final _next = TextEditingController();
+  final _confirm = TextEditingController();
+  bool _saving = false;
+  bool _obscureCurrent = true;
+  bool _obscureNext = true;
+  bool _obscureConfirm = true;
+  String? _submitError;
+
+  @override
+  void dispose() {
+    _current.dispose();
+    _next.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Change Password'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextFormField(
+                controller: _current,
+                enabled: !_saving,
+                obscureText: _obscureCurrent,
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: 'Current password',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureCurrent
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 20,
                     ),
+                    tooltip: _obscureCurrent
+                        ? 'Show current password'
+                        : 'Hide current password',
+                    onPressed: _saving
+                        ? null
+                        : () => setState(
+                            () => _obscureCurrent = !_obscureCurrent,
+                          ),
                   ),
-                ],
+                ),
+                validator: (v) =>
+                    v == null || v.isEmpty ? 'Enter your current password' : null,
+                onChanged: (_) {
+                  if (_submitError != null) setState(() => _submitError = null);
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _next,
+                enabled: !_saving,
+                obscureText: _obscureNext,
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: 'New password',
+                  helperText: PasswordValidator.helperText,
+                  helperMaxLines: 2,
+                  prefixIcon: const Icon(Icons.key_outlined),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureNext
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 20,
+                    ),
+                    tooltip: _obscureNext
+                        ? 'Show new password'
+                        : 'Hide new password',
+                    onPressed: _saving
+                        ? null
+                        : () => setState(() => _obscureNext = !_obscureNext),
+                  ),
+                ),
+                validator: (v) => PasswordValidator.validate(v),
+                onChanged: (_) {
+                  if (_submitError != null) setState(() => _submitError = null);
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _confirm,
+                enabled: !_saving,
+                obscureText: _obscureConfirm,
+                textInputAction: TextInputAction.done,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: 'Confirm new password',
+                  prefixIcon: const Icon(Icons.check_circle_outline),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureConfirm
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      size: 20,
+                    ),
+                    tooltip: _obscureConfirm
+                        ? 'Show confirm password'
+                        : 'Hide confirm password',
+                    onPressed: _saving
+                        ? null
+                        : () => setState(
+                            () => _obscureConfirm = !_obscureConfirm,
+                          ),
+                  ),
+                ),
+                validator: (v) {
+                  if (v == null || v.isEmpty) return 'Confirm your new password';
+                  if (v != _next.text) return 'Passwords do not match';
+                  return null;
+                },
+              ),
+              if (_submitError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _submitError!,
+                  style: const TextStyle(
+                    color: AppTheme.danger,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
               ],
-            ),
+            ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: saving ? null : () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          LoadingButton(
-            label: 'Save',
-            loadingLabel: 'Updating...',
-            expanded: false,
-            height: 44,
-            busy: saving,
-            onPressed: () async {
-              if (!formKey.currentState!.validate()) return;
-              setDlg(() {
-                saving = true;
-                submitError = null;
-              });
-              final error = await auth.changePassword(current.text, next.text);
-              if (!ctx.mounted) return;
-              if (error != null) {
-                setDlg(() {
-                  saving = false;
-                  submitError = error;
-                });
-                return;
-              }
-              Navigator.pop(ctx);
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Password updated'),
-                  backgroundColor: AppTheme.success,
-                ),
-              );
-            },
-          ),
-        ],
       ),
-    ),
-  );
-
-  current.dispose();
-  next.dispose();
-  confirm.dispose();
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context, false),
+          child: const Text('Cancel'),
+        ),
+        LoadingButton(
+          label: 'Save',
+          loadingLabel: 'Updating...',
+          expanded: false,
+          height: 44,
+          busy: _saving,
+          onPressed: () async {
+            if (!_formKey.currentState!.validate()) return;
+            setState(() {
+              _saving = true;
+              _submitError = null;
+            });
+            final error = await widget.auth.changePassword(
+              _current.text,
+              _next.text,
+            );
+            if (!context.mounted) return;
+            if (error != null) {
+              setState(() {
+                _saving = false;
+                _submitError = error;
+              });
+              return;
+            }
+            Navigator.pop(context, true);
+          },
+        ),
+      ],
+    );
+  }
 }
 
 Future<void> _confirmResetDemoData(

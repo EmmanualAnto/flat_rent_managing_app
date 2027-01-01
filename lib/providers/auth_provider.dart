@@ -39,10 +39,18 @@ class AuthProvider extends ChangeNotifier {
   String? _token;
   bool _restoring = true;
   bool _connectionFailed = false;
+  String? _sessionNotice;
+  bool _sessionNoticeIsError = false;
 
   Map<String, dynamic>? get user => _user;
   String? get token => _token;
   bool get restoring => _restoring;
+
+  /// One-time informational banner displayed on [LoginScreen] after an
+  /// intentional reauthentication redirect (e.g. self-password update or
+  /// genuine session expiry).
+  String? get sessionNotice => _sessionNotice;
+  bool get sessionNoticeIsError => _sessionNoticeIsError;
 
   /// True when a saved session exists but could not be verified because of a
   /// temporary problem (offline, timeout, server error). The saved session is
@@ -57,6 +65,13 @@ class AuthProvider extends ChangeNotifier {
   String get displayName {
     final name = _user?['name'] as String?;
     return (name == null || name.isEmpty) ? username : name;
+  }
+
+  void clearSessionNotice() {
+    if (_sessionNotice == null) return;
+    _sessionNotice = null;
+    _sessionNoticeIsError = false;
+    notifyListeners();
   }
 
   /// True only when the server explicitly rejected the session (revoked,
@@ -136,6 +151,8 @@ class AuthProvider extends ChangeNotifier {
   /// Lets the user abandon an unverifiable saved session and sign in again.
   Future<void> discardSavedSession() async {
     _connectionFailed = false;
+    _sessionNotice = null;
+    _sessionNoticeIsError = false;
     await _clearSession();
     notifyListeners();
   }
@@ -182,6 +199,8 @@ class AuthProvider extends ChangeNotifier {
       }
       final user = res.user!;
       _token = 'offline-demo-session';
+      _sessionNotice = null;
+      _sessionNoticeIsError = false;
       _applyUser(user);
       try {
         final prefs = await SharedPreferences.getInstance();
@@ -196,6 +215,8 @@ class AuthProvider extends ChangeNotifier {
     try {
       final res = await _api.login(username, password);
       _token = res['token'] as String;
+      _sessionNotice = null;
+      _sessionNoticeIsError = false;
       _applyUser(Map<String, dynamic>.from(res['user'] as Map));
 
       final prefs = await SharedPreferences.getInstance();
@@ -228,6 +249,8 @@ class AuthProvider extends ChangeNotifier {
       'mustChangePassword': false,
     };
     _token = 'offline-demo-session';
+    _sessionNotice = null;
+    _sessionNoticeIsError = false;
     _applyUser(demoUser);
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -239,6 +262,8 @@ class AuthProvider extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _sessionNotice = null;
+    _sessionNoticeIsError = false;
     if (AppConfig.isDemoMode) {
       try {
         final prefs = await SharedPreferences.getInstance();
@@ -251,6 +276,47 @@ class AuthProvider extends ChangeNotifier {
     await _api.logout();
     await _clearSession();
     notifyListeners();
+  }
+
+  /// Cleanly signs out the local session when the server has already revoked
+  /// the current token (for example after an admin resets their own password
+  /// or when a session genuinely expires) and carries a single accurate notice
+  /// to [LoginScreen] without issuing a failing logout RPC.
+  Future<void> requireReauthentication({
+    required String notice,
+    bool isError = false,
+  }) async {
+    if (AppConfig.isDemoMode) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(_demoSignedOutKey, true);
+      } catch (_) {}
+    }
+    await _clearSession();
+    _sessionNotice = notice;
+    _sessionNoticeIsError = isError;
+    notifyListeners();
+  }
+
+  /// Refreshes the currently signed-in user's profile metadata (e.g. display
+  /// name after editing their own profile without changing password).
+  Future<void> refreshProfile() async {
+    if (!isLoggedIn) return;
+    if (AppConfig.isDemoMode) {
+      final id = (_user?['id'] as num?)?.toInt();
+      if (id == null) return;
+      final refreshed = await _store.findDemoUserById(id);
+      if (refreshed != null) {
+        _applyUser(refreshed);
+        notifyListeners();
+      }
+      return;
+    }
+    try {
+      final me = await _api.getMe();
+      _applyUser(me);
+      notifyListeners();
+    } catch (_) {}
   }
 
   /// Changes the password of the signed-in user and refreshes the profile.

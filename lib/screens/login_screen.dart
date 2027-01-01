@@ -21,6 +21,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscure = true;
   bool _submitting = false;
   bool _demoSigningIn = false;
+  bool _submittedOnce = false;
   String? _errorText;
 
   bool get _anyBusy => _submitting || _demoSigningIn;
@@ -32,8 +33,20 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
+  void _clearBannersOnEdit() {
+    if (_errorText != null) {
+      setState(() => _errorText = null);
+    }
+    final auth = context.read<AuthProvider>();
+    if (auth.sessionNotice != null) {
+      auth.clearSessionNotice();
+    }
+  }
+
   Future<void> _submit() async {
-    if (_anyBusy || !_form.currentState!.validate()) return;
+    if (_anyBusy) return;
+    setState(() => _submittedOnce = true);
+    if (!_form.currentState!.validate()) return;
     setState(() {
       _submitting = true;
       _errorText = null;
@@ -63,253 +76,498 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final isDesktopSplit = R.sw(context) >= 900;
+  InputDecoration _inputDecoration({
+    required String label,
+    required String hint,
+    required IconData prefixIcon,
+    Widget? suffixIcon,
+  }) {
+    return InputDecoration(
+      labelText: label,
+      hintText: hint,
+      hintStyle: const TextStyle(
+        fontSize: 13.5,
+        color: Color(0xFF9498B3),
+        fontWeight: FontWeight.w400,
+      ),
+      filled: true,
+      fillColor: AppTheme.inputFill,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      prefixIcon: Icon(prefixIcon, size: 20, color: AppTheme.textSecondary),
+      suffixIcon: suffixIcon,
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        borderSide: const BorderSide(color: AppTheme.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        borderSide: const BorderSide(color: AppTheme.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        borderSide: const BorderSide(color: AppTheme.primary, width: 1.6),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        borderSide: const BorderSide(color: AppTheme.danger),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        borderSide: const BorderSide(color: AppTheme.danger, width: 1.6),
+      ),
+    );
+  }
 
-    final heroPanel = ClipRRect(
-      borderRadius: BorderRadius.circular(AppTheme.radiusXl),
-      child: Stack(
+  Widget _buildDesktopBrandPanel() {
+    return Container(
+      decoration: const BoxDecoration(
+        color: AppTheme.primaryDark,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            AppTheme.primaryDark,
+            Color(0xFF28237A),
+          ],
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 38, vertical: 40),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Container(
-            width: double.infinity,
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  AppTheme.primaryDark,
-                  AppTheme.primaryMid,
-                  AppTheme.primary,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.14),
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.apartment_rounded,
+                      size: 13,
+                      color: AppTheme.lavender,
+                    ),
+                    SizedBox(width: 6),
+                    Text(
+                      'PROPERTY MANAGEMENT',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.9,
+                        color: AppTheme.lavender,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 28),
+              const Center(
+                child: BrandLogo(
+                  variant: BrandLogoVariant.dark,
+                  onDark: true,
+                  width: 140,
+                  height: 140,
+                ),
+              ),
+              const SizedBox(height: 22),
+              Text(
+                'Simple, accurate rent and property operations.',
+                style: AppTheme.headingStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ).copyWith(height: 1.3),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Manage buildings, leases, rent collection and monthly statements from one workspace.',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.5,
+                  color: AppTheme.lavender.withValues(alpha: 0.84),
+                ),
+              ),
+              const SizedBox(height: 24),
+              const _FeatureBullet(
+                icon: Icons.domain_outlined,
+                title: 'Properties & Units',
+                subtitle: 'Track buildings, occupancy and lease schedules',
+              ),
+              const SizedBox(height: 14),
+              const _FeatureBullet(
+                icon: Icons.receipt_long_outlined,
+                title: 'Rent & Advance Ledger',
+                subtitle: 'Handle partial payments, credits and receipts',
+              ),
+              const SizedBox(height: 14),
+              const _FeatureBullet(
+                icon: Icons.assessment_outlined,
+                title: 'Monthly Reports',
+                subtitle: 'Generate clean PDF and Excel rent statements',
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 24),
+            child: Container(
+              padding: const EdgeInsets.only(top: 14),
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.verified_user_outlined,
+                    size: 15,
+                    color: AppTheme.lavender.withValues(alpha: 0.85),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Protected account-isolated access',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: AppTheme.lavender.withValues(alpha: 0.82),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
-            padding: EdgeInsets.fromLTRB(
-              24,
-              isDesktopSplit ? 44 : 24,
-              24,
-              isDesktopSplit ? 44 : 26,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                BrandLogo(
-                  variant: BrandLogoVariant.dark,
-                  onDark: true,
-                  width: isDesktopSplit ? 160 : 132,
-                  height: isDesktopSplit ? 160 : 132,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Manage properties, tenants and rent in one place',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                                      fontSize: 13.5,
-                                      color: AppTheme.lavender.withValues(alpha: 0.92),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Positioned(
-                              top: -28,
-                              right: -24,
-                              child: IgnorePointer(
-                                child: Container(
-                                  width: 112,
-                                  height: 112,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: Colors.white.withValues(alpha: 0.06),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            Positioned(
-                              bottom: -36,
-                              left: -20,
-                              child: IgnorePointer(
-                                child: Container(
-                                  width: 120,
-                                  height: 120,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: Colors.white.withValues(alpha: 0.05),
-                                  ),
-                                ),
-                              ),
-                            ),
+          ),
         ],
       ),
     );
+  }
 
-    final formPanel = Container(
-      decoration: AppTheme.cardDecoration(radius: AppTheme.radiusXl),
-      padding: const EdgeInsets.fromLTRB(22, 24, 22, 22),
+  Widget _buildCompactBrandHeader({required bool isTablet}) {
+    return Container(
+      width: double.infinity,
+      decoration: const BoxDecoration(
+        color: AppTheme.primaryDark,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            AppTheme.primaryDark,
+            Color(0xFF28237A),
+          ],
+        ),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        isTablet ? 28 : 20,
+        isTablet ? 28 : 22,
+        isTablet ? 28 : 20,
+        isTablet ? 26 : 20,
+      ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          BrandLogo(
+            variant: BrandLogoVariant.dark,
+            onDark: true,
+            width: isTablet ? 104 : 88,
+            height: isTablet ? 104 : 88,
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Manage properties, tenants and rent in one place',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: isTablet ? 13.5 : 12.5,
+              height: 1.35,
+              fontWeight: FontWeight.w500,
+              color: AppTheme.lavender.withValues(alpha: 0.88),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBanner({
+    required String message,
+    required Color color,
+    required IconData icon,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+        border: Border.all(color: color.withValues(alpha: 0.28)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(icon, size: 18, color: color),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.4,
+                color: color,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFormPanel({
+    required bool isDesktopSplit,
+    required bool isTablet,
+    required String? sessionNotice,
+    required bool sessionNoticeIsError,
+  }) {
+    final horizontalPad = isDesktopSplit ? 40.0 : (isTablet ? 28.0 : 20.0);
+    final verticalPad = isDesktopSplit ? 42.0 : (isTablet ? 28.0 : 22.0);
+
+    return Container(
+      color: AppTheme.cardBg,
+      padding: EdgeInsets.symmetric(
+        horizontal: horizontalPad,
+        vertical: verticalPad,
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-                            const Text(
-                              'Welcome Back',
-                              style: TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.w800,
-                                color: AppTheme.textPrimary,
-                                letterSpacing: -0.35,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            const Text(
-                              'Sign in with your account details',
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                color: AppTheme.textSecondary,
-                              ),
-                            ),
-                            if (_errorText != null) ...[
-                              const SizedBox(height: 14),
-                              Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: AppTheme.danger.withValues(alpha: 0.08),
-                                  borderRadius: BorderRadius.circular(AppTheme.radiusMd),
-                                  border: Border.all(
-                                    color: AppTheme.danger.withValues(alpha: 0.28),
-                                  ),
-                                ),
-                                child: Row(
-                                  children: [
-                                    const Icon(
-                                      Icons.error_outline,
-                                      size: 18,
-                                      color: AppTheme.danger,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        _errorText!,
-                                        style: const TextStyle(
-                                          fontSize: 13,
-                                          color: AppTheme.danger,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: 18),
-                            TextFormField(
-                              controller: _user,
-                              textInputAction: TextInputAction.next,
-                              autocorrect: false,
-                              autofillHints: const [AutofillHints.username],
-                              decoration: const InputDecoration(
-                                labelText: 'Username',
-                                prefixIcon: Icon(Icons.person_outline),
-                              ),
-                              validator: (v) =>
-                                  v == null || v.trim().isEmpty ? 'Required' : null,
-                            ),
-                            const SizedBox(height: 14),
-                            TextFormField(
-                              controller: _pass,
-                              obscureText: _obscure,
-                              textInputAction: TextInputAction.done,
-                              autofillHints: const [AutofillHints.password],
-                              onFieldSubmitted: (_) => _submit(),
-                              decoration: InputDecoration(
-                                labelText: 'Password',
-                                prefixIcon: const Icon(Icons.lock_outline),
-                                suffixIcon: IconButton(
-                                  icon: Icon(
-                                    _obscure
-                                        ? Icons.visibility_off_outlined
-                                        : Icons.visibility_outlined,
-                                  ),
-                                  tooltip: _obscure
-                                      ? 'Show password'
-                                      : 'Hide password',
-                                  onPressed: () =>
-                                      setState(() => _obscure = !_obscure),
-                                ),
-                              ),
-                              validator: (v) =>
-                                  v == null || v.isEmpty ? 'Required' : null,
-                            ),
-                            const SizedBox(height: 20),
-                            LoadingButton(
-                              label: 'Sign In',
-                              loadingLabel: 'Signing in...',
-                              icon: Icons.login,
-                              backgroundColor: AppTheme.primary,
-                              busy: _submitting,
-                              enabled: !_demoSigningIn,
-                              onPressed: _submit,
-                            ),
-                            if (AppConfig.isDemoMode) ...[
-                              const SizedBox(height: 12),
-                              SizedBox(
-                                width: double.infinity,
-                                height: 48,
-                                child: OutlinedButton.icon(
-                                  onPressed: _anyBusy ? null : _loginDemo,
-                                  icon: _demoSigningIn
-                                      ? const SizedBox(
-                                          width: 16,
-                                          height: 16,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: AppTheme.primaryDark,
-                                          ),
-                                        )
-                                      : const Icon(Icons.play_circle_outline, size: 18),
-                                  label: Text(
-                                    _demoSigningIn
-                                        ? 'Opening demo...'
-                                        : 'Continue as Demo Admin',
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  style: OutlinedButton.styleFrom(
-                                    backgroundColor: AppTheme.lavender.withValues(alpha: 0.72),
-                                    foregroundColor: AppTheme.primaryDark,
-                                    side: const BorderSide(color: AppTheme.lavenderBorder),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 8,
-                                ),
-                                decoration: AppTheme.insetDecoration(
-                                  radius: AppTheme.radiusSm,
-                                ),
-                                child: const Text(
-                                  'Offline Demo Mode · Default: admin / admin123',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w500,
-                                    color: AppTheme.textSecondary,
-                                  ),
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: 12),
-                            const Text(
-                              'Accounts are created by your administrator.',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: AppTheme.textSecondary,
-                              ),
-                            ),
-                          ],
+          Text(
+            'Welcome Back',
+            style: AppTheme.headingStyle(
+              fontSize: isDesktopSplit ? 24 : 21,
+              fontWeight: FontWeight.w800,
+              color: AppTheme.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 5),
+          const Text(
+            'Sign in with your account details',
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.4,
+              color: AppTheme.textSecondary,
+            ),
+          ),
+          if (sessionNotice != null && _errorText == null) ...[
+            const SizedBox(height: 16),
+            _buildBanner(
+              message: sessionNotice,
+              color: sessionNoticeIsError ? AppTheme.warning : AppTheme.success,
+              icon: sessionNoticeIsError
+                  ? Icons.info_outline_rounded
+                  : Icons.check_circle_outline_rounded,
+            ),
+          ],
+          if (_errorText != null) ...[
+            const SizedBox(height: 16),
+            _buildBanner(
+              message: _errorText!,
+              color: AppTheme.danger,
+              icon: Icons.error_outline_rounded,
+            ),
+          ],
+          SizedBox(height: isDesktopSplit ? 24 : 18),
+          TextFormField(
+            controller: _user,
+            enabled: !_anyBusy,
+            textInputAction: TextInputAction.next,
+            autocorrect: false,
+            enableSuggestions: false,
+            autofillHints: const [AutofillHints.username],
+            style: const TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w500,
+              color: AppTheme.textPrimary,
+            ),
+            onChanged: (_) => _clearBannersOnEdit(),
+            decoration: _inputDecoration(
+              label: 'Username',
+              hint: 'Enter your username',
+              prefixIcon: Icons.person_outline_rounded,
+            ),
+            validator: (v) =>
+                v == null || v.trim().isEmpty ? 'Required' : null,
+          ),
+          const SizedBox(height: 14),
+          TextFormField(
+            controller: _pass,
+            enabled: !_anyBusy,
+            obscureText: _obscure,
+            textInputAction: TextInputAction.done,
+            autocorrect: false,
+            enableSuggestions: false,
+            autofillHints: const [AutofillHints.password],
+            style: const TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w500,
+              color: AppTheme.textPrimary,
+            ),
+            onChanged: (_) => _clearBannersOnEdit(),
+            onFieldSubmitted: (_) => _submit(),
+            decoration: _inputDecoration(
+              label: 'Password',
+              hint: 'Enter your password',
+              prefixIcon: Icons.lock_outline_rounded,
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  size: 20,
+                  color: AppTheme.textSecondary,
+                ),
+                tooltip: _obscure ? 'Show password' : 'Hide password',
+                onPressed: _anyBusy
+                    ? null
+                    : () => setState(() => _obscure = !_obscure),
+              ),
+            ),
+            validator: (v) => v == null || v.isEmpty ? 'Required' : null,
+          ),
+          SizedBox(height: isDesktopSplit ? 24 : 20),
+          LoadingButton(
+            label: 'Sign In',
+            loadingLabel: 'Signing in...',
+            icon: Icons.login_rounded,
+            backgroundColor: AppTheme.primary,
+            height: 50,
+            busy: _submitting,
+            enabled: !_demoSigningIn,
+            onPressed: _submit,
+          ),
+          if (AppConfig.isDemoMode) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: OutlinedButton.icon(
+                onPressed: _anyBusy ? null : _loginDemo,
+                icon: _demoSigningIn
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppTheme.primaryDark,
                         ),
+                      )
+                    : const Icon(Icons.play_circle_outline_rounded, size: 18),
+                label: Text(
+                  _demoSigningIn
+                      ? 'Opening demo...'
+                      : 'Continue as Demo Admin',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: AppTheme.lavender.withValues(alpha: 0.65),
+                  foregroundColor: AppTheme.primaryDark,
+                  side: const BorderSide(color: AppTheme.lavenderBorder),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppTheme.radiusMd),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: AppTheme.insetDecoration(radius: AppTheme.radiusSm),
+              child: const Text(
+                'Offline Demo Mode · Default: admin / admin123',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: AppTheme.textSecondary,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 18),
+          Container(
+            padding: const EdgeInsets.only(top: 14),
+            decoration: const BoxDecoration(
+              border: Border(top: BorderSide(color: AppTheme.border)),
+            ),
+            child: const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.admin_panel_settings_outlined,
+                  size: 14,
+                  color: AppTheme.textSecondary,
+                ),
+                SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    'Accounts are created by your administrator.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final noticeState = context.select<
+      AuthProvider,
+      ({String? notice, bool isError})
+    >(
+      (a) => (
+        notice: a.sessionNotice,
+        isError: a.sessionNoticeIsError,
+      ),
+    );
+
+    final width = R.sw(context);
+    final isDesktopSplit = width >= 960;
+    final isTablet = width >= 600 && width < 960;
+
+    final cardDecoration = BoxDecoration(
+      color: AppTheme.cardBg,
+      borderRadius: BorderRadius.circular(isDesktopSplit ? 24 : AppTheme.radiusXl),
+      border: Border.all(color: AppTheme.border),
+      boxShadow: [
+        BoxShadow(
+          color: AppTheme.primaryDark.withValues(alpha: 0.06),
+          blurRadius: 30,
+          offset: const Offset(0, 12),
+        ),
+      ],
     );
 
     return Scaffold(
@@ -318,39 +576,122 @@ class _LoginScreenState extends State<LoginScreen> {
         child: Center(
           child: SingleChildScrollView(
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
+            padding: EdgeInsets.symmetric(
+              horizontal: isDesktopSplit ? 32 : (isTablet ? 24 : 16),
+              vertical: isDesktopSplit ? 32 : 20,
+            ),
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 maxWidth: isDesktopSplit
-                    ? 880
-                    : (R.isTablet(context) ? 450 : R.maxWidth(context)),
+                    ? 940
+                    : (isTablet ? 460 : R.maxWidth(context)),
               ),
               child: AutofillGroup(
                 child: Form(
                   key: _form,
-                  child: isDesktopSplit
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Expanded(flex: 5, child: heroPanel),
-                            const SizedBox(width: 24),
-                            Expanded(flex: 6, child: formPanel),
-                          ],
-                        )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            heroPanel,
-                            const SizedBox(height: 16),
-                            formPanel,
-                          ],
-                        ),
+                  autovalidateMode: _submittedOnce
+                      ? AutovalidateMode.onUserInteraction
+                      : AutovalidateMode.disabled,
+                  child: Container(
+                    decoration: cardDecoration,
+                    clipBehavior: Clip.antiAlias,
+                    child: isDesktopSplit
+                        ? IntrinsicHeight(
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Expanded(
+                                  flex: 46,
+                                  child: _buildDesktopBrandPanel(),
+                                ),
+                                Expanded(
+                                  flex: 54,
+                                  child: _buildFormPanel(
+                                    isDesktopSplit: true,
+                                    isTablet: false,
+                                    sessionNotice: noticeState.notice,
+                                    sessionNoticeIsError: noticeState.isError,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _buildCompactBrandHeader(isTablet: isTablet),
+                              _buildFormPanel(
+                                isDesktopSplit: false,
+                                isTablet: isTablet,
+                                sessionNotice: noticeState.notice,
+                                sessionNoticeIsError: noticeState.isError,
+                              ),
+                            ],
+                          ),
+                  ),
                 ),
               ),
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _FeatureBullet extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+
+  const _FeatureBullet({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.1),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+          ),
+          child: Icon(icon, size: 17, color: AppTheme.lavender),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.35,
+                  color: AppTheme.lavender.withValues(alpha: 0.8),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
