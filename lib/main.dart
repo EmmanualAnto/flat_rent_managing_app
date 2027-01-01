@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,17 +8,20 @@ import 'providers/app_provider.dart';
 import 'providers/auth_provider.dart';
 import 'screens/login_screen.dart';
 import 'screens/main_shell.dart';
+import 'services/app_navigation.dart';
 import 'supabase_config.dart';
 import 'theme.dart';
 import 'utils/web_splash_bridge.dart';
-import 'widgets/exit_confirmation_scope.dart';
+import 'widgets/brand_logo.dart';
 import 'widgets/connection_error_screen.dart';
 import 'widgets/motion_splash_screen.dart';
 import 'widgets/screen_skeletons.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  try { await SharedPreferences.getInstance(); } catch (_) {}
+  try {
+    await SharedPreferences.getInstance();
+  } catch (_) {}
 
   final configError = AppConfig.configError;
   if (configError != null) {
@@ -61,12 +66,19 @@ class _ConfigErrorApp extends StatelessWidget {
                     children: [
                       const Row(
                         children: [
-                          Icon(Icons.error_outline, color: AppTheme.danger, size: 28),
+                          Icon(
+                            Icons.error_outline,
+                            color: AppTheme.danger,
+                            size: 28,
+                          ),
                           SizedBox(width: 10),
                           Expanded(
                             child: Text(
                               'Environment Configuration Error',
-                              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
                         ],
@@ -78,7 +90,10 @@ class _ConfigErrorApp extends StatelessWidget {
                         'Run with --dart-define-from-file=env.demo.json for offline demo mode, '
                         'or copy env.dev.example.json to env.dev.json and pass '
                         '--dart-define-from-file=env.dev.json.',
-                        style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.textSecondary,
+                        ),
                       ),
                     ],
                   ),
@@ -92,11 +107,39 @@ class _ConfigErrorApp extends StatelessWidget {
   }
 }
 
-class MyApp extends StatelessWidget {
+class MyApp extends StatefulWidget {
   @visibleForTesting
   final bool enableSplash;
 
-  const MyApp({super.key, this.enableSplash = true});
+  @visibleForTesting
+  final Future<void> Function()? onExitConfirmed;
+
+  const MyApp({super.key, this.enableSplash = true, this.onExitConfirmed});
+
+  @override
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> {
+  static const _routeParser = AppRouteInformationParser();
+  late final AppRouterDelegate _routerDelegate;
+  final RootBackButtonDispatcher _backButtonDispatcher =
+      RootBackButtonDispatcher();
+
+  @override
+  void initState() {
+    super.initState();
+    _routerDelegate = AppRouterDelegate(
+      child: RootGate(enableSplash: widget.enableSplash),
+      onExitConfirmedOverride: widget.onExitConfirmed,
+    );
+  }
+
+  @override
+  void dispose() {
+    _routerDelegate.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -105,10 +148,13 @@ class MyApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => AuthProvider()..restore()),
         ChangeNotifierProvider(create: (_) => AppProvider()),
       ],
-      child: MaterialApp(
+      child: MaterialApp.router(
         title: 'Flat Rent Manager',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.theme,
+        routerDelegate: _routerDelegate,
+        routeInformationParser: _routeParser,
+        backButtonDispatcher: _backButtonDispatcher,
         builder: (context, child) => GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: () {
@@ -120,9 +166,6 @@ class MyApp extends StatelessWidget {
             }
           },
           child: child ?? const SizedBox.shrink(),
-        ),
-        home: ExitConfirmationScope(
-          child: RootGate(enableSplash: enableSplash),
         ),
       ),
     );
@@ -159,11 +202,46 @@ class _RootGateState extends State<RootGate> {
 
   late bool _splashDone = !widget.enableSplash || _handledByWebSplash;
   bool _notifiedWebReady = false;
+  bool _precacheStarted = false;
+  bool _logosReady = false;
+  Timer? _logoReadyCapTimer;
   String? _preboundSessionKey;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_precacheStarted) {
+      _precacheStarted = true;
+      // Pre-cache bundled startup logos concurrently while the splash plays so
+      // LoginScreen and HomeScreen paint their logos on frame 1 with no pop-in.
+      unawaited(
+        BrandAssets.precacheStartupLogos(context).whenComplete(() {
+          _logoReadyCapTimer?.cancel();
+          if (!mounted || _logosReady) return;
+          setState(() => _logosReady = true);
+        }),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _logoReadyCapTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
+
+    // Never add artificial startup delay if asset precaching is unusually slow:
+    // cap waiting to 300ms once auth restoration completes.
+    if (!auth.restoring && !_logosReady && _logoReadyCapTimer == null) {
+      _logoReadyCapTimer = Timer(const Duration(milliseconds: 300), () {
+        if (!mounted || _logosReady) return;
+        setState(() => _logosReady = true);
+      });
+    }
 
     // Begin hydrating AppProvider concurrently while the splash video plays
     // when an authenticated session is restored early.
@@ -188,9 +266,13 @@ class _RootGateState extends State<RootGate> {
       _preboundSessionKey = null;
     }
 
-    // Signal the web bootstrap splash once session restoration finishes so it
-    // crossfades directly from the video's final frame into Home or Login.
-    if (_handledByWebSplash && !auth.restoring && !_notifiedWebReady) {
+    // Signal the web bootstrap splash once session restoration AND logo
+    // precaching finish so the video crossfades directly into a fully rendered
+    // Login or Home screen on its very first visible frame.
+    if (_handledByWebSplash &&
+        !auth.restoring &&
+        _logosReady &&
+        !_notifiedWebReady) {
       _notifiedWebReady = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -202,12 +284,12 @@ class _RootGateState extends State<RootGate> {
     if (!_splashDone) {
       child = MotionSplashScreen(
         key: const ValueKey('motion_splash'),
-        holdUntilReady: auth.restoring,
+        holdUntilReady: auth.restoring || !_logosReady,
         onFinished: () {
           if (mounted) setState(() => _splashDone = true);
         },
       );
-    } else if (auth.restoring) {
+    } else if (auth.restoring || (_handledByWebSplash && !_logosReady)) {
       child = _handledByWebSplash
           ? const ColoredBox(
               key: ValueKey('web_splash_hold'),

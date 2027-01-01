@@ -8,8 +8,11 @@ import 'package:flat_rent_manager/providers/app_provider.dart';
 import 'package:flat_rent_manager/providers/auth_provider.dart';
 import 'package:flat_rent_manager/screens/add_edit_building_screen.dart';
 import 'package:flat_rent_manager/screens/building_details_screen.dart';
+import 'package:flat_rent_manager/screens/home_screen.dart';
 import 'package:flat_rent_manager/screens/main_shell.dart';
+import 'package:flat_rent_manager/screens/tenant_details_screen.dart';
 import 'package:flat_rent_manager/screens/users_screen.dart';
+import 'package:flat_rent_manager/services/app_navigation.dart';
 import 'package:flat_rent_manager/services/data_store.dart';
 import 'package:flat_rent_manager/services/unsaved_work_guard.dart';
 import 'package:flat_rent_manager/theme.dart';
@@ -67,7 +70,7 @@ void main() {
     expect(exitCalls, 0);
   });
 
-  testWidgets('Shows exit confirmation at root, "No, Stay" preserves state & scroll, and repeated back presses do not duplicate dialogs',
+  testWidgets('Shows exit confirmation at root, "Stay" preserves state & scroll, and repeated back presses do not duplicate dialogs',
       (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1.0;
@@ -113,10 +116,10 @@ void main() {
 
     expect(find.text('Exit application?'), findsOneWidget);
     expect(find.text('Are you sure you want to close Flat Rent Manager?'), findsOneWidget);
-    expect(find.text('No, Stay'), findsOneWidget);
-    expect(find.text('Yes, Exit'), findsOneWidget);
+    expect(find.text('Stay'), findsOneWidget);
+    expect(find.text('Exit App'), findsOneWidget);
 
-    await tester.tap(find.text('No, Stay'));
+    await tester.tap(find.text('Stay'));
     await _pumpBounded(tester);
 
     expect(find.text('Exit application?'), findsNothing);
@@ -124,7 +127,7 @@ void main() {
     expect(scrollCtrl.offset, 240);
   });
 
-  testWidgets('"Yes, Exit" invokes exit without logging out or clearing stored data',
+  testWidgets('"Exit App" invokes exit without logging out or clearing stored data',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     AppConfig.setOverrideForTesting(EnvironmentConfig.resolve(appEnv: 'demo'));
@@ -169,7 +172,7 @@ void main() {
     await tester.binding.handlePopRoute();
     await _pumpBounded(tester);
 
-    await tester.tap(find.text('Yes, Exit'));
+    await tester.tap(find.text('Exit App'));
     await _pumpBounded(tester);
 
     expect(exitCalls, 1);
@@ -453,4 +456,178 @@ void main() {
     expect(UnsavedWorkGuard.isProtected, isFalse);
     expect(guardStates.last, isFalse);
   });
+
+  testWidgets(
+    'Repro flow: Home -> Building (from dashboard) -> TenantDetails -> Back -> Building -> Back -> Home -> Back shows Exit dialog (Web multi-entry & Android)',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      AppConfig.setOverrideForTesting(EnvironmentConfig.resolve(appEnv: 'demo'));
+      addTearDown(() {
+        AppConfig.setOverrideForTesting(null);
+        AppNavigationController.instance.resetForTesting();
+      });
+
+      final store = DataStore();
+      store.activateForUser('1', 'admin');
+      await store.clearAllForCurrentUser();
+      await store.resetDemoUsers();
+
+      final auth = AuthProvider();
+      await auth.restore();
+      final app = AppProvider();
+      await app.bindSession('${auth.user!['id']}');
+      await app.flushPersistence();
+
+      // Simulate browser history stack (serial entries: [-1 sentinel, 0 Home, ...]).
+      final browserStack = <int>[-1];
+      var browserIndex = 0;
+      var exitCalls = 0;
+
+      late final AppRouterDelegate delegate;
+      delegate = AppRouterDelegate(
+        child: const MainShell(),
+        webHistoryEnabledOverride: true,
+        onExitConfirmedOverride: () async => exitCalls++,
+        pushBrowserDepthOverride: (depth) {
+          if (browserIndex < browserStack.length - 1) {
+            browserStack.removeRange(browserIndex + 1, browserStack.length);
+          }
+          browserStack.add(depth);
+          browserIndex = browserStack.length - 1;
+        },
+        historyGoOverride: (delta) {
+          browserIndex = (browserIndex + delta).clamp(0, browserStack.length - 1);
+          delegate.setNewRoutePath(AppRouteState(browserStack[browserIndex]));
+        },
+      );
+
+      addTearDown(() async {
+        delegate.dispose();
+        await app.flushPersistence();
+        app.dispose();
+        auth.dispose();
+      });
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AuthProvider>.value(value: auth),
+            ChangeNotifierProvider<AppProvider>.value(value: app),
+          ],
+          child: MaterialApp.router(
+            theme: AppTheme.theme,
+            routerDelegate: delegate,
+            routeInformationParser: const AppRouteInformationParser(),
+            backButtonDispatcher: RootBackButtonDispatcher(),
+          ),
+        ),
+      );
+      await _pumpBounded(tester);
+
+      // Simulate first user tap arming the root entry (0) above sentinel (-1).
+      delegate.armRootFromUserGesture();
+      expect(browserStack, [-1, 0]);
+      expect(browserIndex, 1);
+      expect(find.byType(HomeScreen), findsOneWidget);
+
+      // Step 1: Open Building directly from Home dashboard (NOT Properties tab).
+      final bld = app.buildings.first;
+      await tester.tap(find.text(bld.buildingName).first);
+      await _pumpBounded(tester);
+      expect(find.byType(BuildingDetailsScreen), findsOneWidget);
+      expect(browserStack, [-1, 0, 1]);
+      expect(browserIndex, 2);
+
+      // Step 2: Open an occupied Flat / Tenant Details from BuildingDetailsScreen.
+      final occupiedFlat = app.getFlatsByBuilding(bld.id!).firstWhere(
+        (f) => f.status == 'occupied',
+      );
+      await tester.tap(find.textContaining('Flat ${occupiedFlat.flatNumber}').first);
+      await _pumpBounded(tester);
+      expect(find.byType(TenantDetailsScreen), findsOneWidget);
+      expect(browserStack, [-1, 0, 1, 2]);
+      expect(browserIndex, 3);
+
+      // Helper to simulate genuine browser/PWA Back press (NO user tap in between!).
+      Future<void> simulateBrowserBack() async {
+        expect(browserIndex, greaterThan(0), reason: 'Browser must still have a valid back entry');
+        browserIndex -= 1;
+        await delegate.setNewRoutePath(AppRouteState(browserStack[browserIndex]));
+        await _pumpBounded(tester);
+      }
+
+      // Back #1: TenantDetails -> BuildingDetails (NO exit!)
+      await simulateBrowserBack();
+      expect(find.byType(TenantDetailsScreen), findsNothing);
+      expect(find.byType(BuildingDetailsScreen), findsOneWidget);
+      expect(find.text('Exit application?'), findsNothing);
+      expect(exitCalls, 0);
+      expect(browserIndex, 2);
+
+      // Back #2 (immediately, without tapping Building!): BuildingDetails -> Home (NO exit!)
+      await simulateBrowserBack();
+      expect(find.byType(BuildingDetailsScreen), findsNothing);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(find.text('Exit application?'), findsNothing);
+      expect(exitCalls, 0);
+      expect(browserIndex, 1);
+
+      // Back #3 (now at logical root Home): shows custom Exit application? dialog!
+      await simulateBrowserBack();
+      expect(find.text('Exit application?'), findsOneWidget);
+      expect(find.text('Are you sure you want to close Flat Rent Manager?'), findsOneWidget);
+      expect(find.text('Stay'), findsOneWidget);
+      expect(find.text('Exit App'), findsOneWidget);
+      expect(exitCalls, 0);
+
+      // Tap Stay -> closes dialog, stays on Home, restores browserIndex to root (1)!
+      await tester.tap(find.text('Stay'));
+      await _pumpBounded(tester);
+      expect(find.text('Exit application?'), findsNothing);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(browserIndex, 1);
+      expect(exitCalls, 0);
+
+      // Step 3: Modal dismissal before page navigation + tab Back -> Home!
+      await tester.tap(find.text('Properties'));
+      await _pumpBounded(tester);
+      expect(browserIndex, 2); // non-Home tab pushes depth 1
+
+      // Open a modal dialog while on Properties tab -> depth 2.
+      final navCtx = delegate.navigatorKey.currentContext!;
+      showDialog<void>(
+        context: navCtx,
+        builder: (_) => const AlertDialog(title: Text('Modal Test')),
+      );
+      await _pumpBounded(tester);
+      expect(find.text('Modal Test'), findsOneWidget);
+      expect(browserIndex, 3);
+
+      // Back #1: dismisses modal first (still on Properties tab, NO exit!).
+      await simulateBrowserBack();
+      expect(find.text('Modal Test'), findsNothing);
+      expect(find.text('Exit application?'), findsNothing);
+      expect(browserIndex, 2);
+
+      // Back #2: returns from Properties tab to Home tab (NO exit!).
+      await simulateBrowserBack();
+      expect(AppNavigationController.instance.isOnNonHomeTab, isFalse);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(find.text('Exit application?'), findsNothing);
+      expect(browserIndex, 1);
+
+      // Back #3 at Home -> Exit App confirms cleanly without logging out!
+      await simulateBrowserBack();
+      expect(find.text('Exit application?'), findsOneWidget);
+      await tester.tap(find.text('Exit App'));
+      await _pumpBounded(tester);
+      expect(exitCalls, 1);
+      expect(auth.isLoggedIn, isTrue);
+    },
+  );
 }

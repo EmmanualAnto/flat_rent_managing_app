@@ -50,7 +50,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     final coloredBox = tester.widget<ColoredBox>(find.byType(ColoredBox).first);
-    expect(coloredBox.color, const Color(0xFF5040C8));
+    expect(coloredBox.color, const Color(0xFF5040CF));
     expect(find.byType(BrandLogo), findsOneWidget);
     expect(finished, isFalse);
 
@@ -220,9 +220,25 @@ void main() {
   });
 
   test(
-    'web/index.html preloads splash video conditionally, skips redundant poster download, keeps one loader, and preserves keyboard handoff',
+    'web/index.html, manifest.json, and native colors match rendered splash video #5040CF, preload login logo, keep one loader, and preserve keyboard handoff',
     () {
       final html = File('web/index.html').readAsStringSync();
+      final manifest = File('web/manifest.json').readAsStringSync();
+      final androidColors = File(
+        'android/app/src/main/res/values/colors.xml',
+      ).readAsStringSync();
+
+      // Exact rendered MP4 background match across HTML, manifest, and Android.
+      expect(html, contains('--splash-background: #5040CF;'));
+      expect(html, contains('name="theme-color" content="#5040CF"'));
+      expect(html, contains('function syncSplashEdgeColor()'));
+      expect(manifest, contains('"background_color": "#5040CF"'));
+      expect(manifest, contains('"theme_color": "#5040CF"'));
+      expect(androidColors, contains('#5040CF'));
+
+      // Preloads bundled login logo concurrently with splash playback.
+      expect(html, contains('assets/assets/branding/logo_dark.png'));
+
       // Preloads video when motion is allowed, skipping reduced-motion users.
       expect(html, contains('splashPreload.as = "video"'));
       expect(html, contains('splash_animation.mp4?v=3'));

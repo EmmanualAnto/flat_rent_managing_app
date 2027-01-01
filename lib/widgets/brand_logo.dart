@@ -18,6 +18,23 @@ class BrandAssets {
   static const String receipt = 'assets/branding/receipt_logo.png';
 
   static const Color brandBlueViolet = Color(0xFF4F46C1);
+
+  /// Pre-caches the startup brand logos (`logo_dark.png` for LoginScreen and
+  /// `logo_symbol_light.png` for HomeScreen/rail) into Flutter's [ImageCache]
+  /// during splash playback so the very first visible frame renders completely
+  /// with zero delayed logo pop-in.
+  static Future<void> precacheStartupLogos(BuildContext context) async {
+    Future<void> safeCache(String asset) async {
+      try {
+        await precacheImage(AssetImage(asset), context);
+      } catch (_) {}
+    }
+
+    await Future.wait<void>([
+      safeCache(dark),
+      safeCache(symbolLight),
+    ]);
+  }
 }
 
 enum BrandLogoVariant {
@@ -84,6 +101,7 @@ class BrandLogo extends StatelessWidget {
       width: width,
       height: height,
       fit: fit,
+      gaplessPlayback: true,
       filterQuality: FilterQuality.high,
       semanticLabel: semanticLabel,
     );

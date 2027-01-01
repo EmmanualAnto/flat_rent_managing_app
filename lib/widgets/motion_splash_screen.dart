@@ -11,13 +11,13 @@ import 'brand_logo.dart';
 /// platforms (web uses the unified HTML bootstrap splash to avoid duplicate
 /// splashes).
 ///
-/// Matches the `#5040C8` video and native launch background seamlessly, runs
+/// Matches the `#5040CF` video and native launch background seamlessly, runs
 /// app initialization concurrently, holds the final frame with a subtle loader
 /// if initialization takes longer than the video, respects reduced-motion
 /// accessibility, falls back to the static logo if video playback fails, and
 /// never blocks entry indefinitely.
 class MotionSplashScreen extends StatefulWidget {
-  static const Color backgroundColor = Color(0xFF5040C8);
+  static const Color backgroundColor = Color(0xFF5040CF);
   static const String videoAsset = 'assets/videos/splash_animation.mp4';
 
   /// Called once the splash animation (or fallback) finishes and

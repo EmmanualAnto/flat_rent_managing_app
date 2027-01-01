@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../providers/app_provider.dart';
 import '../providers/auth_provider.dart';
 import '../responsive.dart';
+import '../services/app_navigation.dart';
 import '../theme.dart';
 import '../widgets/account_menu_button.dart';
 import '../widgets/app_loading.dart';
@@ -31,10 +32,26 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   // build every screen before the first frame.
   final Map<int, Widget> _pageCache = {};
 
+  void _returnToHomeTab() {
+    if (!mounted || _index == 0) return;
+    setState(() => _index = 0);
+    AppNavigationController.instance.setNonHomeTab(false);
+  }
+
+  void _selectTab(int nextIndex) {
+    if (nextIndex == _index) return;
+    setState(() => _index = nextIndex);
+    AppNavigationController.instance.setNonHomeTab(nextIndex != 0);
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AppNavigationController.instance.attachMainShell(
+      onNonHomeTab: _index != 0,
+      returnToHome: _returnToHomeTab,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final user = context.read<AuthProvider>().user;
@@ -63,6 +80,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    AppNavigationController.instance.detachMainShell(_returnToHomeTab);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -139,6 +157,9 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
     // open Users from the Account sheet on mobile or directly in tablet/desktop nav.
     final tabCount = ((useRail || useDesktopSidebar) && isAdmin) ? 6 : 5;
     final activeIndex = _index >= tabCount ? 0 : _index;
+    if (activeIndex == 0 && _index != 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _returnToHomeTab());
+    }
 
     final pages = List<Widget>.generate(tabCount, (i) {
       if (i == activeIndex) return _buildPage(i, isAdmin);
@@ -271,9 +292,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
               isAdmin: isAdmin,
               displayName: authState.displayName,
               roleLabel: authState.isAdmin ? 'Admin' : 'Staff',
-              onSelect: (i) {
-                if (i != activeIndex) setState(() => _index = i);
-              },
+              onSelect: _selectTab,
               onToggleExpand: () => setState(() {
                 _sidebarCollapsedOverride = sidebarExpanded;
               }),
@@ -311,9 +330,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-              onDestinationSelected: (i) {
-                if (i != activeIndex) setState(() => _index = i);
-              },
+              onDestinationSelected: _selectTab,
               destinations: [
                 const NavigationRailDestination(
                   icon: Icon(Icons.dashboard_outlined),
@@ -380,9 +397,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
         child: NavigationBar(
           selectedIndex: activeIndex,
           elevation: 0,
-          onDestinationSelected: (i) {
-            if (i != activeIndex) setState(() => _index = i);
-          },
+          onDestinationSelected: _selectTab,
           destinations: const [
             NavigationDestination(
               icon: Icon(Icons.dashboard_outlined),

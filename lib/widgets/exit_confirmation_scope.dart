@@ -1,28 +1,105 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../services/app_navigation.dart';
 import '../services/unsaved_work_guard.dart';
 import '../theme.dart';
 
-/// Intercepts the Android system back action **only** when the root route would
-/// otherwise close the application, showing a confirmation dialog without
-/// logging out or clearing stored data.
-///
-/// Platform behavior:
-/// - **Android native**: Shows the custom Flutter exit confirmation dialog
-///   (`No, Stay` / `Yes, Exit`) on root-route back, and blocks accidental exit
-///   while a critical operation is in flight ([UnsavedWorkGuard.hasPendingOperation]).
-/// - **Web / PWA**: Browsers do not allow custom modal exit dialogs on tab
-///   close; instead [UnsavedWorkGuard] attaches a standard browser
-///   `beforeunload` prompt only when unsaved edits or pending operations exist.
-/// - **iOS / Desktop**: App closing is controlled by the operating system.
+/// Shared coordinator for the reusable custom exit confirmation dialog shown
+/// only when the user attempts to exit from the application's logical root.
+class ExitConfirmationCoordinator {
+  ExitConfirmationCoordinator._();
+
+  /// Route name used to identify the exit dialog so the browser history
+  /// observer does not push an extra history entry for the confirmation modal.
+  static const String dialogRouteName = '__frm_exit_confirmation__';
+
+  static bool _dialogOpen = false;
+  static bool get isDialogOpen => _dialogOpen;
+
+  /// Presents the branded exit confirmation dialog with a subtle entrance
+  /// animation. Returns `true` if the user tapped `Exit App`, `false` otherwise.
+  static Future<bool> showExitDialog(BuildContext context) async {
+    final result = await showGeneralDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 180),
+      routeSettings: const RouteSettings(name: dialogRouteName),
+      pageBuilder: (dCtx, _, _) => const PopScope<bool>(
+        canPop: false,
+        child: _ExitConfirmationDialog(),
+      ),
+      transitionBuilder: (dCtx, anim, _, child) {
+        final curved = CurvedAnimation(
+          parent: anim,
+          curve: Curves.easeOutCubic,
+          reverseCurve: Curves.easeInCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+            child: child,
+          ),
+        );
+      },
+    );
+    return result == true;
+  }
+
+  /// Handles a logical-root exit attempt with duplicate-dialog prevention and
+  /// pending-operation protection. Never logs out or clears saved data.
+  static Future<void> requestExit(
+    BuildContext context, {
+    VoidCallback? onStay,
+    Future<void> Function()? onExitConfirmed,
+  }) async {
+    if (_dialogOpen || !context.mounted) return;
+
+    if (UnsavedWorkGuard.hasPendingOperation) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('Please wait for the current operation to finish.'),
+          backgroundColor: AppTheme.warning,
+        ),
+      );
+      onStay?.call();
+      return;
+    }
+
+    _dialogOpen = true;
+    var shouldExit = false;
+    try {
+      shouldExit = await showExitDialog(context);
+    } finally {
+      _dialogOpen = false;
+    }
+
+    if (!context.mounted) return;
+    if (!shouldExit) {
+      onStay?.call();
+      return;
+    }
+    if (onExitConfirmed != null) {
+      await onExitConfirmed();
+    } else {
+      await SystemNavigator.pop();
+    }
+  }
+}
+
+/// Intercepts system back actions **only** when the root route would otherwise
+/// close the application, returning non-Home tabs to Home first and then
+/// showing the custom confirmation dialog without logging out or clearing data.
 class ExitConfirmationScope extends StatefulWidget {
   final Widget child;
 
   /// Optional override for tests to simulate Android or non-Android platforms.
   final bool? enabled;
 
-  /// Optional override for tests to verify exit without terminating the test process.
+  /// Optional override for tests to verify exit without terminating the process.
   final Future<void> Function()? onExitConfirmed;
 
   const ExitConfirmationScope({
@@ -40,13 +117,11 @@ class ExitConfirmationScope extends StatefulWidget {
 }
 
 class _ExitConfirmationScopeState extends State<ExitConfirmationScope> {
-  bool _dialogOpen = false;
-
   bool get _isEnabled =>
       widget.enabled ?? ExitConfirmationScope.isSupportedPlatform;
 
   Future<void> _handleRootBack() async {
-    if (_dialogOpen || !mounted) return;
+    if (ExitConfirmationCoordinator.isDialogOpen || !mounted) return;
     // Never intercept ordinary back navigation when a secondary route or modal
     // is active above the root route.
     if (Navigator.of(context).canPop() ||
@@ -54,35 +129,15 @@ class _ExitConfirmationScopeState extends State<ExitConfirmationScope> {
       return;
     }
 
-    if (UnsavedWorkGuard.hasPendingOperation) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
-          content: Text('Please wait for the current operation to finish.'),
-          backgroundColor: AppTheme.warning,
-        ),
-      );
+    // Return from any non-Home tab to Home before prompting to exit.
+    if (AppNavigationController.instance.tryReturnToHomeTab()) {
       return;
     }
 
-    _dialogOpen = true;
-    bool shouldExit = false;
-    try {
-      final result = await showDialog<bool>(
-        context: context,
-        barrierDismissible: true,
-        builder: (dCtx) => const PopScope<bool>(canPop:false,child:_ExitConfirmationDialog()),
-      );
-      shouldExit = result == true;
-    } finally {
-      _dialogOpen = false;
-    }
-
-    if (!shouldExit || !mounted) return;
-    if (widget.onExitConfirmed != null) {
-      await widget.onExitConfirmed!();
-    } else {
-      await SystemNavigator.pop();
-    }
+    await ExitConfirmationCoordinator.requestExit(
+      context,
+      onExitConfirmed: widget.onExitConfirmed,
+    );
   }
 
   @override
@@ -153,7 +208,10 @@ class _ExitConfirmationDialog extends StatelessWidget {
               onPressed: () => Navigator.of(context).pop(false),
               style: OutlinedButton.styleFrom(
                 minimumSize: const Size(0, 48),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
                 side: const BorderSide(color: AppTheme.border),
                 foregroundColor: AppTheme.textPrimary,
                 shape: RoundedRectangleBorder(
@@ -161,7 +219,7 @@ class _ExitConfirmationDialog extends StatelessWidget {
                 ),
               ),
               child: const Text(
-                'No, Stay',
+                'Stay',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -170,7 +228,10 @@ class _ExitConfirmationDialog extends StatelessWidget {
               onPressed: () => Navigator.of(context).pop(true),
               style: ElevatedButton.styleFrom(
                 minimumSize: const Size(0, 48),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
                 backgroundColor: AppTheme.primary,
                 foregroundColor: Colors.white,
                 elevation: 0,
@@ -179,7 +240,7 @@ class _ExitConfirmationDialog extends StatelessWidget {
                 ),
               ),
               child: const Text(
-                'Yes, Exit',
+                'Exit App',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),

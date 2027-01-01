@@ -11,7 +11,7 @@
   <meta name="description"
         content="Manage properties, tenants, leases, and rent collection in one place.">
 
-  <meta name="theme-color" content="#5040C8">
+  <meta name="theme-color" content="#5040CF">
 
   <!-- iOS / PWA configuration -->
   <meta name="mobile-web-app-capable" content="yes">
@@ -33,6 +33,10 @@
         href="favicon.png?v=2">
 
   <link rel="manifest" href="manifest.json?v=3">
+
+  <!-- Preload bundled brand logo concurrently with the splash video so the
+       login and home headers render with the logo already warm on frame 1. -->
+  <link rel="preload" as="image" href="assets/assets/branding/logo_dark.png">
 
   <!-- Start preloading the lightweight splash video immediately when motion
        is allowed; reduced-motion users skip downloading the MP4 completely. -->
@@ -56,7 +60,7 @@
 
   <style>
     :root {
-      --splash-background: #5040C8;
+      --splash-background: #5040CF;
       --app-surface: #F3F4FA;
     }
 
@@ -626,6 +630,43 @@
         markAnimDone();
       }
 
+      function syncSplashEdgeColor() {
+        try {
+          if (!video.videoWidth || !video.videoHeight) {
+            return;
+          }
+          var sampleCanvas = document.createElement("canvas");
+          sampleCanvas.width = 8;
+          sampleCanvas.height = 8;
+          var ctx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+          if (!ctx) {
+            return;
+          }
+          ctx.drawImage(video, 0, 0, 8, 8, 0, 0, 8, 8);
+          var px = ctx.getImageData(4, 4, 1, 1).data;
+          // Only apply if the sampled corner matches the brand purple family
+          // (guards against uninitialized black/white frames).
+          if (
+            Math.abs(px[0] - 80) <= 28 &&
+            Math.abs(px[1] - 64) <= 28 &&
+            Math.abs(px[2] - 207) <= 28
+          ) {
+            var hex =
+              "#" +
+              [px[0], px[1], px[2]]
+                .map(function (c) {
+                  return c.toString(16).padStart(2, "0");
+                })
+                .join("")
+                .toUpperCase();
+            document.documentElement.style.setProperty(
+              "--splash-background",
+              hex
+            );
+          }
+        } catch (_) {}
+      }
+
       function revealVideoFrame() {
         if (dismissed || animDone || startedPlaying) {
           return;
@@ -635,6 +676,7 @@
         metrics.videoFirstFrameAt = Math.round(performance.now());
 
         clearTimeout(videoStartTimer);
+        syncSplashEdgeColor();
 
         fallback.hidden = true;
         video.classList.add("frm-video-visible");
