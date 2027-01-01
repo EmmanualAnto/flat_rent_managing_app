@@ -40,6 +40,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
   final _rentCtrl = TextEditingController();
   final List<Map<String, dynamic>> _selectedAmenities = [];
   bool _saving = false;
+  String _statusMessage = 'Saving tenant details...';
 
   static const Map<String, IconData> _amenityIcons = {
     'fan': Icons.wind_power,
@@ -334,7 +335,10 @@ class _MoveInScreenState extends State<MoveInScreen> {
       );
       return;
     }
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _statusMessage = 'Saving tenant details...';
+    });
     final releasePending = UnsavedWorkGuard.markPending();
     try {
       final tenant = Tenant(
@@ -361,7 +365,15 @@ class _MoveInScreenState extends State<MoveInScreen> {
         buildingName: existingBld?.buildingName ?? existingFlat?.buildingName,
         buildingId: existingFlat?.buildingId,
       );
-      await p.moveIn(tenant, lease);
+      await p.moveIn(
+        tenant,
+        lease,
+        onStatusChanged: (status) {
+          if (mounted && _statusMessage != status) {
+            setState(() => _statusMessage = status);
+          }
+        },
+      );
       _dirtyTracker.setDirty(false);
       if (!mounted) return;
       Navigator.pop(context, true);
@@ -380,7 +392,8 @@ class _MoveInScreenState extends State<MoveInScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(e.message),
-            backgroundColor: AppTheme.danger,
+            backgroundColor:
+                e.uncertainOutcome ? AppTheme.warning : AppTheme.danger,
           ),
         );
       }
@@ -831,7 +844,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
         ),
         LoadingButton(
           label: 'Save & Create Lease',
-          loadingLabel: 'Adding tenant...',
+          loadingLabel: _statusMessage,
           icon: Icons.check_circle,
           backgroundColor: AppTheme.primary,
           busy: _saving,

@@ -20,7 +20,12 @@ class PaymentReview extends CrudFailure {
 
 class CrudFailure implements Exception {
   final String message;
-  const CrudFailure(this.message);
+
+  /// True when a write timed out or lost connection after submission and may
+  /// already have committed on the server (never report as a definite failure).
+  final bool uncertainOutcome;
+
+  const CrudFailure(this.message, {this.uncertainOutcome = false});
 
   @override
   String toString() => message;
@@ -68,7 +73,7 @@ class AppProvider extends ChangeNotifier {
       Duration(milliseconds: 400),
       Duration(milliseconds: 1200),
     ],
-    this.moveInTimeout = const Duration(seconds: 10),
+    this.moveInTimeout = const Duration(seconds: 15),
     this.moveInRetryDelays = const [Duration(milliseconds: 400)],
   }) : _api = api ?? ApiService(),
        _store = store ?? DataStore();
@@ -91,6 +96,31 @@ class AppProvider extends ChangeNotifier {
   bool get serverVerified => _serverVerified;
 
   bool _loading = true;
+  bool _movingIn = false;
+
+  /// Scales timeout cleanly for larger Base64 document uploads on slow mobile
+  /// uplinks without altering fast unit-test timeouts (< 5 s).
+  Duration _effectiveUploadTimeout(
+    Duration base,
+    List<Map<String, String>> docs,
+  ) {
+    if (base < const Duration(seconds: 5)) return base;
+    var totalChars = 0;
+    for (final d in docs) {
+      totalChars += (d['data'] ?? '').length;
+    }
+    if (totalChars == 0) return base;
+    final extraSeconds = ((totalChars / (512 * 1024)).ceil() * 10).clamp(0, 30);
+    return base + Duration(seconds: extraSeconds);
+  }
+
+  int _documentsPayloadKB(List<Map<String, String>> docs) {
+    var totalChars = 0;
+    for (final d in docs) {
+      totalChars += (d['data'] ?? '').length;
+    }
+    return (totalChars / 1024).ceil();
+  }
   bool _refreshing = false;
   bool _isOnline = true;
   bool _hydrated = false;
@@ -297,10 +327,40 @@ class AppProvider extends ChangeNotifier {
     return future;
   }
 
+  /// Exact request-bound metadata reconciliation for document uploads. Never
+  /// downloads attachment bytes and never fuzzy-matches by filename, size, or
+  /// count: recovers ONLY when every unique client-assigned document ID from
+  /// this exact upload request is present verbatim on the server.
+  Future<Tenant?> _reconcileUploadedDocuments(
+    int tenantId,
+    List<String> expectedDocIds,
+  ) async {
+    if (expectedDocIds.isEmpty) return null;
+    try {
+      final serverTenants = await _api.getTenants().timeout(
+        const Duration(seconds: 8),
+      );
+      final serverTenant = serverTenants
+          .where((t) => t.id == tenantId)
+          .firstOrNull;
+      if (serverTenant == null) return null;
+      final serverDocIds = serverTenant.documents
+          .map((d) => (d['id'] ?? '').trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      final allMatchedById = expectedDocIds.every(serverDocIds.contains);
+      if (allMatchedById) return serverTenant;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Appends new document(s) to a tenant without re-uploading existing attachments.
-  /// Uses a persistent server-side idempotency key ([requestKey]) and a bounded
-  /// automatic recovery retry for transient/ambiguous failures so lost responses
-  /// after commit recover cleanly without creating duplicate attachments.
+  /// Uses a durable account-scoped idempotency key ([requestKey]) and unique
+  /// request-bound document IDs persisted across retries and browser refreshes,
+  /// and reconciles strictly by exact document ID before re-uploading bytes on
+  /// timeout or ambiguous errors.
   Future<Tenant> addTenantDocuments(
     int tenantId,
     List<Map<String, String>> newDocs, {
@@ -340,30 +400,78 @@ class AppProvider extends ChangeNotifier {
           'Record version is unavailable. Refreshing latest data — please retry.',
         );
       }
+      final docFp = _docUploadFingerprint(tenantId, token, newDocs);
+      final pending = await _store.getPendingDocUpload(docFp);
+      final isRecoveryRetry =
+          (requestKey != null && requestKey.isNotEmpty) || pending != null;
       final key = (requestKey != null && requestKey.isNotEmpty)
           ? requestKey
-          : newPaymentKey();
+          : (pending?.key ?? newPaymentKey());
+      final assignedDocIds = <String>[];
+      final docsToUpload = <Map<String, String>>[];
+      for (var i = 0; i < newDocs.length; i++) {
+        final existingId = (newDocs[i]['id'] ?? '').trim();
+        final pendingId =
+            (pending != null &&
+                pending.key == key &&
+                i < pending.docIds.length &&
+                pending.docIds[i].trim().isNotEmpty)
+            ? pending.docIds[i].trim()
+            : '';
+        final assignedId = existingId.isNotEmpty
+            ? existingId
+            : (pendingId.isNotEmpty ? pendingId : 'doc_${key}_$i');
+        assignedDocIds.add(assignedId);
+        docsToUpload.add({...newDocs[i], 'id': assignedId});
+      }
       final gen = _sessionGen;
       final epoch = SupabaseConfig.sessionEpoch;
+      final hasLargePayload = _documentsPayloadKB(docsToUpload) > 0;
+      await _store.savePendingDocUpload(docFp, key, docIds: assignedDocIds);
+
       bool sessionStillValid() =>
           !_disposed &&
           gen == _sessionGen &&
           epoch == SupabaseConfig.sessionEpoch;
 
+      final uploadTimeout = _effectiveUploadTimeout(
+        moveInTimeout,
+        docsToUpload,
+      );
       Tenant? rpcResult;
+
+      // On recovery retry (e.g. after timeout or browser refresh), check
+      // lightweight server metadata strictly by exact request-bound docIds
+      // first to avoid re-uploading attachment bytes.
+      if (isRecoveryRetry) {
+        final recovered = await _reconcileUploadedDocuments(
+          tenantId,
+          assignedDocIds,
+        );
+        if (!sessionStillValid()) {
+          throw const CrudFailure('Session changed. Upload cancelled.');
+        }
+        if (recovered != null) {
+          rpcResult = recovered;
+          _isOnline = true;
+        }
+      }
+
       var attempt = 0;
-      while (true) {
+      while (rpcResult == null) {
         if (!sessionStillValid()) {
           throw const CrudFailure('Session changed. Upload cancelled.');
         }
         attempt++;
         try {
-          rpcResult = await _api.addTenantDocuments(
-            tenantId: tenantId,
-            documents: newDocs,
-            expectedTenantUpdatedAt: token,
-            requestKey: key,
-          );
+          rpcResult = await _api
+              .addTenantDocuments(
+                tenantId: tenantId,
+                documents: docsToUpload,
+                expectedTenantUpdatedAt: token,
+                requestKey: key,
+              )
+              .timeout(uploadTimeout);
           if (!sessionStillValid()) {
             throw const CrudFailure('Session changed. Upload cancelled.');
           }
@@ -374,36 +482,110 @@ class AppProvider extends ChangeNotifier {
             throw const CrudFailure('Session changed. Upload cancelled.');
           }
           if (e.code == '40001') {
+            // Confirm whether OUR exact upload committed before treating 40001
+            // as an external concurrent edit conflict.
+            final recovered = await _reconcileUploadedDocuments(
+              tenantId,
+              assignedDocIds,
+            );
+            if (!sessionStillValid()) {
+              throw const CrudFailure('Session changed. Upload cancelled.');
+            }
+            if (recovered != null) {
+              rpcResult = recovered;
+              _isOnline = true;
+              break;
+            }
+            unawaited(_store.clearPendingDocUploadKey(docFp));
             unawaited(loadAll());
             throw CrudFailure(_friendlyCrudError('add documents', e));
           }
           if (_isDefinitiveRejection(e)) {
+            unawaited(_store.clearPendingDocUploadKey(docFp));
             throw CrudFailure(_friendlyCrudError('add documents', e));
           }
-          if (attempt <= moveInRetryDelays.length) {
+          final recovered = await _reconcileUploadedDocuments(
+            tenantId,
+            assignedDocIds,
+          );
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Upload cancelled.');
+          }
+          if (recovered != null) {
+            rpcResult = recovered;
+            _isOnline = true;
+            break;
+          }
+          if (!hasLargePayload && attempt <= moveInRetryDelays.length) {
             await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
             continue;
           }
           _isOnline = false;
+          unawaited(loadAll());
           throw const CrudFailure(
-            'Could not confirm document upload. Refresh before retrying to verify.',
+            'Could not confirm document upload. Refreshing to verify whether your documents were saved.',
+            uncertainOutcome: true,
+          );
+        } on TimeoutException {
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Upload cancelled.');
+          }
+          // Reconcile server metadata strictly by exact request-bound docIds —
+          // never blindly re-upload large Base64 payloads while the original
+          // upload may still be running.
+          final recovered = await _reconcileUploadedDocuments(
+            tenantId,
+            assignedDocIds,
+          );
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Upload cancelled.');
+          }
+          if (recovered != null) {
+            rpcResult = recovered;
+            _isOnline = true;
+            break;
+          }
+          if (!hasLargePayload && attempt <= moveInRetryDelays.length) {
+            await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
+            continue;
+          }
+          _isOnline = false;
+          unawaited(loadAll());
+          throw const CrudFailure(
+            'Document upload timed out before confirmation. Your upload may still be completing — refresh or tap Retry to verify without duplicating attachments.',
+            uncertainOutcome: true,
           );
         } catch (e) {
           if (e is CrudFailure) rethrow;
           if (!sessionStillValid()) {
             throw const CrudFailure('Session changed. Upload cancelled.');
           }
-          if (attempt <= moveInRetryDelays.length) {
+          final recovered = await _reconcileUploadedDocuments(
+            tenantId,
+            assignedDocIds,
+          );
+          if (!sessionStillValid()) {
+            throw const CrudFailure('Session changed. Upload cancelled.');
+          }
+          if (recovered != null) {
+            rpcResult = recovered;
+            _isOnline = true;
+            break;
+          }
+          if (!hasLargePayload && attempt <= moveInRetryDelays.length) {
             await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
             continue;
           }
           _isOnline = false;
+          unawaited(loadAll());
           throw const CrudFailure(
-            'Could not upload documents. Check your connection and try again.',
+            'Connection lost while uploading documents. Refresh or retry to verify without duplicating attachments.',
+            uncertainOutcome: true,
           );
         }
       }
       saved = rpcResult;
+      unawaited(_store.clearPendingDocUploadKey(docFp));
     }
 
     await _commitConfirmed(
@@ -971,9 +1153,21 @@ class AppProvider extends ChangeNotifier {
       if (gen != _sessionGen) return;
       _amenitiesCatalog = amenities;
 
-      // Mirror to disk without blocking the UI, and never replay stale offline ops into live Supabase.
+      // Mirror to disk without blocking the UI, prune any pending payment keys
+      // now authoritatively confirmed on the server, and never replay stale
+      // offline ops into live Supabase.
       unawaited(_mirror().catchError((Object _) {}));
       unawaited(_store.clearPendingOps().catchError((Object _) {}));
+      final confirmedPaymentKeys = _payments
+          .map((p) => p.paymentKey)
+          .whereType<String>()
+          .where((k) => k.isNotEmpty)
+          .toSet();
+      if (confirmedPaymentKeys.isNotEmpty) {
+        try {
+          await _store.pruneConfirmedPendingPaymentKeys(confirmedPaymentKeys);
+        } catch (_) {}
+      }
     } catch (_) {
       if (gen != _sessionGen) return;
       if (!_hydrated) await _hydrate();
@@ -1456,15 +1650,7 @@ class AppProvider extends ChangeNotifier {
     );
   }
 
-  /// Non-reversible 64-bit FNV-1a hex fingerprint for move-in idempotency key
-  /// lookup so no sensitive tenant PII is ever persisted in SharedPreferences.
-  static String _moveInFingerprint(Tenant t, Lease l) {
-    final raw =
-        '${l.flatId}|${t.name.trim()}|${t.phone.trim()}|${t.phone2.trim()}|'
-        '${t.ksebNo.trim()}|${t.address.trim()}|${t.idProof.trim()}|'
-        '${t.documents.length}|${t.amenities.length}|'
-        '${l.leaseStart}|${l.leaseEnd}|${l.monthlyRent.toStringAsFixed(2)}|'
-        '${l.advanceMonths}|${l.securityDeposit.toStringAsFixed(2)}';
+  static String _fnv1a64(String raw) {
     var h1 = 0x811c9dc5;
     var h2 = 0x01000193;
     for (var i = 0; i < raw.length; i++) {
@@ -1473,6 +1659,65 @@ class AppProvider extends ChangeNotifier {
       h2 = ((h2 ^ (c + i)) * 0x01000193) & 0xffffffff;
     }
     return '${h1.toRadixString(16).padLeft(8, '0')}${h2.toRadixString(16).padLeft(8, '0')}';
+  }
+
+  /// Non-reversible 64-bit FNV-1a hex fingerprint for move-in idempotency key
+  /// lookup so no sensitive tenant PII is ever persisted in SharedPreferences.
+  /// Excludes client-assigned `id` from document signatures so re-selecting the
+  /// exact same file after a browser refresh restores the persisted key/docIds.
+  static String _moveInFingerprint(Tenant t, Lease l) {
+    final docSig = t.documents
+        .map((d) {
+          final data = d['data'] ?? '';
+          final head = data.length > 32 ? data.substring(0, 32) : data;
+          final tail = data.length > 32 ? data.substring(data.length - 32) : '';
+          return '${(d['name'] ?? '').trim()}:${(d['fileName'] ?? '').trim()}:'
+              '${data.length}:$head:$tail';
+        })
+        .join(',');
+    final raw =
+        '${l.flatId}|${t.name.trim()}|${t.phone.trim()}|${t.phone2.trim()}|'
+        '${t.ksebNo.trim()}|${t.address.trim()}|${t.idProof.trim()}|'
+        '${t.documents.length}|$docSig|${t.amenities.length}|'
+        '${l.leaseStart}|${l.leaseEnd}|${l.monthlyRent.toStringAsFixed(2)}|'
+        '${l.advanceMonths}|${l.securityDeposit.toStringAsFixed(2)}';
+    return _fnv1a64(raw);
+  }
+
+  static String _docUploadFingerprint(
+    int tenantId,
+    String expectedUpdatedAt,
+    List<Map<String, String>> docs,
+  ) {
+    final parts = docs
+        .map((d) {
+          final data = d['data'] ?? '';
+          final head = data.length > 32 ? data.substring(0, 32) : data;
+          final tail = data.length > 32
+              ? data.substring(data.length - 32)
+              : '';
+          return '${(d['name'] ?? '').trim()}|'
+              '${(d['fileName'] ?? '').trim()}|${data.length}|$head|$tail';
+        })
+        .join(';;');
+    return _fnv1a64('$tenantId|$expectedUpdatedAt|$parts');
+  }
+
+  static String _paymentBatchFingerprint(Lease lease, List<RentPayment> batch) {
+    final parts = batch
+        .map((p) {
+          final effectiveRent =
+              p.monthlyRent ?? lease.rate(DateTime(p.year, p.month));
+          return '${p.year}-${p.month}|${effectiveRent.toStringAsFixed(2)}|'
+              '${p.amount.toStringAsFixed(2)}|'
+              '${p.amountPaid.toStringAsFixed(2)}|'
+              '${p.discount.toStringAsFixed(2)}|'
+              '${(p.advanceCredit ?? 0).toStringAsFixed(2)}|'
+              '${p.balance.toStringAsFixed(2)}|'
+              '${p.paymentDate}|${p.paymentMethod}|${p.advanceOnly}';
+        })
+        .join(';;');
+    return _fnv1a64('${lease.id}|$parts');
   }
 
   /// Atomically validates and saves tenant profile + optional active lease
@@ -1546,14 +1791,20 @@ class AppProvider extends ChangeNotifier {
         );
       }
       try {
-        final res = await _api.updateTenantAndLease(
-          tenant: t,
-          lease: leaseToSave,
-          expectedTenantUpdatedAt: tenantToken,
-          expectedLeaseUpdatedAt: leaseToken,
-          includeDocuments: includeDocuments,
-          removedDocIds: removedDocIds,
+        final editTimeout = _effectiveUploadTimeout(
+          moveInTimeout,
+          includeDocuments ? t.documents : const [],
         );
+        final res = await _api
+            .updateTenantAndLease(
+              tenant: t,
+              lease: leaseToSave,
+              expectedTenantUpdatedAt: tenantToken,
+              expectedLeaseUpdatedAt: leaseToken,
+              includeDocuments: includeDocuments,
+              removedDocIds: removedDocIds,
+            )
+            .timeout(editTimeout);
         savedTenant = res.tenant;
         savedLease = res.lease;
         _isOnline = true;
@@ -1567,12 +1818,21 @@ class AppProvider extends ChangeNotifier {
           unawaited(loadAll());
         }
         throw CrudFailure(_friendlyCrudError('update tenant', e));
+      } on TimeoutException {
+        _isOnline = false;
+        unawaited(loadAll());
+        throw const CrudFailure(
+          'Saving changes timed out before confirmation. Refreshing to verify whether your update was saved.',
+          uncertainOutcome: true,
+        );
       } catch (_) {
         // Network drop / lost response: the atomic edit MAY have committed on
-        // the server; keep stale-edit protection intact and instruct refresh.
+        // the server; keep stale-edit protection intact and reconcile.
         _isOnline = false;
+        unawaited(loadAll());
         throw const CrudFailure(
           'Connection lost while saving changes. Refresh to verify whether your update was saved before retrying.',
+          uncertainOutcome: true,
         );
       }
     }
@@ -1664,6 +1924,118 @@ class AppProvider extends ChangeNotifier {
     Tenant tenant,
     Lease leaseTemplate, {
     String? requestKey,
+    void Function(String status)? onStatusChanged,
+  }) async {
+    if (_movingIn) {
+      throw const CrudFailure('A move-in submission is already in progress.');
+    }
+    _movingIn = true;
+    try {
+      return await _moveInInternal(
+        tenant,
+        leaseTemplate,
+        requestKey: requestKey,
+        onStatusChanged: onStatusChanged,
+      );
+    } finally {
+      _movingIn = false;
+    }
+  }
+
+  /// Exact request-bound metadata reconciliation for Move-In with attachments.
+  /// Queries flats, leases, and metadata-only tenants (zero Base64 bytes) and
+  /// recovers ONLY when EVERY unique client-assigned request-bound document ID
+  /// from this exact Move-In request is present verbatim on the server tenant
+  /// AND all tenant/lease fields match. Never fuzzy-matches without unique IDs;
+  /// attachment-free Move-Ins use PostgreSQL's `app.move_in_requests` ledger
+  /// directly via `move_in_tenant`.
+  Future<
+    ({
+      ({Tenant tenant, Lease lease, Flat flat})? matched,
+      bool occupiedByOther,
+    })
+  > _reconcileMoveInFromServer(
+    Tenant tenant,
+    Lease leaseTemplate,
+    Set<int> priorLeaseIds, {
+    required List<String> expectedDocIds,
+    required bool allowExistingLeaseMatch,
+  }) async {
+    if (expectedDocIds.isEmpty) {
+      return (matched: null, occupiedByOther: false);
+    }
+    try {
+      final results = await Future.wait([
+        _api.getFlats(),
+        _api.getLeases(),
+        _api.getTenants(),
+      ]).timeout(const Duration(seconds: 8));
+      final serverFlats = results[0] as List<Flat>;
+      final serverLeases = results[1] as List<Lease>;
+      final serverTenants = results[2] as List<Tenant>;
+
+      final activeOnFlat = serverLeases
+          .where((l) => l.flatId == leaseTemplate.flatId && l.moveOutDate == null)
+          .firstOrNull;
+      if (activeOnFlat == null) {
+        return (matched: null, occupiedByOther: false);
+      }
+      if (!allowExistingLeaseMatch &&
+          activeOnFlat.id != null &&
+          priorLeaseIds.contains(activeOnFlat.id)) {
+        return (matched: null, occupiedByOther: true);
+      }
+      final serverTenant = serverTenants
+          .where((t) => t.id == activeOnFlat.tenantId)
+          .firstOrNull;
+      if (serverTenant == null) {
+        return (matched: null, occupiedByOther: true);
+      }
+      final serverDocIds = serverTenant.documents
+          .map((d) => (d['id'] ?? '').trim())
+          .where((id) => id.isNotEmpty)
+          .toSet();
+      final exactDocsMatch = expectedDocIds.every(serverDocIds.contains);
+      final sameMoveIn =
+          exactDocsMatch &&
+          serverTenant.name.trim() == tenant.name.trim() &&
+          serverTenant.phone.trim() == tenant.phone.trim() &&
+          serverTenant.phone2.trim() == tenant.phone2.trim() &&
+          serverTenant.ksebNo.trim() == tenant.ksebNo.trim() &&
+          serverTenant.address.trim() == tenant.address.trim() &&
+          activeOnFlat.leaseStart == leaseTemplate.leaseStart &&
+          activeOnFlat.leaseEnd == leaseTemplate.leaseEnd &&
+          (activeOnFlat.monthlyRent - leaseTemplate.monthlyRent).abs() < 0.005 &&
+          activeOnFlat.advanceMonths == leaseTemplate.advanceMonths &&
+          (activeOnFlat.securityDeposit - leaseTemplate.securityDeposit).abs() <
+              0.005;
+      if (!sameMoveIn) {
+        return (matched: null, occupiedByOther: true);
+      }
+      final rawFlat =
+          serverFlats.where((f) => f.id == leaseTemplate.flatId).firstOrNull ??
+          getFlat(leaseTemplate.flatId) ??
+          Flat(
+            id: leaseTemplate.flatId,
+            buildingId: leaseTemplate.buildingId ?? 0,
+            flatNumber: leaseTemplate.flatNumber ?? '',
+            status: 'occupied',
+          );
+      final serverFlat = _flatWithStatus(rawFlat, 'occupied');
+      return (
+        matched: (tenant: serverTenant, lease: activeOnFlat, flat: serverFlat),
+        occupiedByOther: false,
+      );
+    } catch (_) {
+      return (matched: null, occupiedByOther: false);
+    }
+  }
+
+  Future<({Tenant tenant, Lease lease})> _moveInInternal(
+    Tenant tenant,
+    Lease leaseTemplate, {
+    String? requestKey,
+    void Function(String status)? onStatusChanged,
   }) async {
     final totalSw = Stopwatch()..start();
     if (!validRent(leaseTemplate.monthlyRent) ||
@@ -1671,12 +2043,14 @@ class AppProvider extends ChangeNotifier {
       throw const CrudFailure('Enter a valid agreed rent');
     }
 
+    onStatusChanged?.call('Saving tenant details...');
+
     final fp = AppConfig.isDemoMode
         ? null
         : _moveInFingerprint(tenant, leaseTemplate);
-    final pendingKey = fp == null ? null : await _store.getPendingMoveInKey(fp);
+    final pending = fp == null ? null : await _store.getPendingMoveIn(fp);
     final isRecoveryRetry =
-        (requestKey != null && requestKey.isNotEmpty) || pendingKey != null;
+        (requestKey != null && requestKey.isNotEmpty) || pending != null;
 
     if (!isRecoveryRetry &&
         _activeLeaseByFlat.containsKey(leaseTemplate.flatId)) {
@@ -1700,10 +2074,55 @@ class AppProvider extends ChangeNotifier {
     } else {
       final key = (requestKey != null && requestKey.isNotEmpty)
           ? requestKey
-          : (pendingKey ?? newPaymentKey());
+          : (pending?.key ?? newPaymentKey());
+      final assignedDocIds = <String>[];
+      final docsWithIds = <Map<String, String>>[];
+      for (var i = 0; i < tenant.documents.length; i++) {
+        final d = tenant.documents[i];
+        final existingId = (d['id'] ?? '').trim();
+        final pendingId =
+            (pending != null &&
+                pending.key == key &&
+                i < pending.docIds.length &&
+                pending.docIds[i].trim().isNotEmpty)
+            ? pending.docIds[i].trim()
+            : '';
+        final assignedId = existingId.isNotEmpty
+            ? existingId
+            : (pendingId.isNotEmpty ? pendingId : 'doc_${key}_$i');
+        assignedDocIds.add(assignedId);
+        docsWithIds.add({...d, 'id': assignedId});
+      }
+      final tenantToSend = tenant.documents.isEmpty
+          ? tenant
+          : Tenant(
+              id: tenant.id,
+              name: tenant.name,
+              phone: tenant.phone,
+              phone2: tenant.phone2,
+              ksebNo: tenant.ksebNo,
+              address: tenant.address,
+              idProof: tenant.idProof,
+              documents: docsWithIds,
+              amenities: tenant.amenities,
+              leases: tenant.leases,
+              updatedAt: tenant.updatedAt,
+            );
       final gen = _sessionGen;
       final epoch = SupabaseConfig.sessionEpoch;
-      await _store.savePendingMoveInKey(fp!, key);
+      final effectiveTimeout = _effectiveUploadTimeout(
+        moveInTimeout,
+        tenantToSend.documents,
+      );
+      final payloadKB = _documentsPayloadKB(tenantToSend.documents);
+      final hasLargeDocuments = payloadKB > 0;
+      final canReconcileByDocIds =
+          hasLargeDocuments && assignedDocIds.isNotEmpty;
+      final priorLeaseIds = _leases
+          .where((l) => l.flatId == leaseTemplate.flatId && l.id != null)
+          .map((l) => l.id!)
+          .toSet();
+      await _store.savePendingMoveIn(fp!, key, docIds: assignedDocIds);
 
       bool sessionStillValid() =>
           !_disposed &&
@@ -1711,23 +2130,69 @@ class AppProvider extends ChangeNotifier {
           epoch == SupabaseConfig.sessionEpoch;
 
       ({Tenant tenant, Lease lease, Flat flat})? rpcRes;
+
+      // On a manual retry or post-refresh recovery with attachments, reconcile
+      // lightweight server state strictly by exact request-bound docIds FIRST
+      // to avoid re-uploading Base64 document payloads. Attachment-free
+      // move-ins (< 1 KB) skip fuzzy reconciliation and go directly to
+      // move_in_tenant so PostgreSQL's app.move_in_requests ledger adjudicates.
+      if (isRecoveryRetry && canReconcileByDocIds) {
+        onStatusChanged?.call('Checking whether your details were saved...');
+        final check = await _reconcileMoveInFromServer(
+          tenantToSend,
+          leaseTemplate,
+          priorLeaseIds,
+          expectedDocIds: assignedDocIds,
+          allowExistingLeaseMatch: true,
+        );
+        if (!sessionStillValid()) {
+          _logMoveInStage('cancelled_session_change', attempt: 0);
+          throw const CrudFailure('Session changed. Move-in cancelled.');
+        }
+        if (check.matched != null) {
+          _logMoveInStage('reconcile_recovered', attempt: 0);
+          rpcRes = check.matched;
+        } else if (check.occupiedByOther) {
+          unawaited(_store.clearPendingMoveInKey(fp));
+          throw const CrudFailure('This flat is already occupied.');
+        }
+      }
+
       var attempt = 0;
-      while (true) {
+      while (rpcRes == null) {
         if (!sessionStillValid()) {
           _logMoveInStage('cancelled_session_change', attempt: attempt);
           throw const CrudFailure('Session changed. Move-in cancelled.');
         }
         attempt++;
+        if (attempt > 1 || isRecoveryRetry) {
+          onStatusChanged?.call('Checking whether your details were saved...');
+        }
         final attemptSw = Stopwatch()..start();
-        _logMoveInStage('rpc_start', attempt: attempt);
+        _logMoveInStage(
+          'rpc_start',
+          attempt: attempt,
+          code: 'payloadKB=$payloadKB',
+        );
+        Timer? slowNoticeTimer;
+        if (attempt == 1 &&
+            !isRecoveryRetry &&
+            effectiveTimeout >= const Duration(seconds: 5)) {
+          slowNoticeTimer = Timer(const Duration(seconds: 4), () {
+            if (sessionStillValid()) {
+              onStatusChanged?.call('Your connection is slow. Please wait...');
+            }
+          });
+        }
         try {
           rpcRes = await _api
               .moveInTenant(
                 requestKey: key,
-                tenant: tenant,
+                tenant: tenantToSend,
                 lease: leaseTemplate,
               )
-              .timeout(moveInTimeout);
+              .timeout(effectiveTimeout);
+          slowNoticeTimer?.cancel();
           _logMoveInStage(
             'rpc_ok',
             attempt: attempt,
@@ -1739,6 +2204,7 @@ class AppProvider extends ChangeNotifier {
           }
           break;
         } on PostgrestException catch (e) {
+          slowNoticeTimer?.cancel();
           final errCode = e.code ?? 'postgrest';
           _logMoveInStage(
             'rpc_postgrest_err',
@@ -1749,14 +2215,35 @@ class AppProvider extends ChangeNotifier {
           if (!sessionStillValid()) {
             throw const CrudFailure('Session changed. Move-in cancelled.');
           }
-          // Clear pending key ONLY on definitive server/business rejections.
+          // Clear pending key ONLY for this fingerprint on definitive rejections.
           if (_isDefinitiveRejection(e)) {
-            unawaited(_store.clearPendingMoveInKey());
+            unawaited(_store.clearPendingMoveInKey(fp));
             throw CrudFailure(_friendlyCrudError('move in tenant', e));
           }
-          // Ambiguous 5xx / gateway / timeout PostgrestException: retry safely
-          // with the exact same idempotency key within bounded limits.
-          if (attempt - 1 < moveInRetryDelays.length) {
+          // Reconcile server state strictly by exact docIds before re-upload.
+          if (canReconcileByDocIds) {
+            onStatusChanged?.call('Checking whether your details were saved...');
+            final check = await _reconcileMoveInFromServer(
+              tenantToSend,
+              leaseTemplate,
+              priorLeaseIds,
+              expectedDocIds: assignedDocIds,
+              allowExistingLeaseMatch: isRecoveryRetry,
+            );
+            if (!sessionStillValid()) {
+              throw const CrudFailure('Session changed. Move-in cancelled.');
+            }
+            if (check.matched != null) {
+              _logMoveInStage('reconcile_recovered', attempt: attempt);
+              rpcRes = check.matched;
+              break;
+            }
+            if (check.occupiedByOther) {
+              unawaited(_store.clearPendingMoveInKey(fp));
+              throw const CrudFailure('This flat is already occupied.');
+            }
+          }
+          if (!hasLargeDocuments && attempt - 1 < moveInRetryDelays.length) {
             await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
             if (!sessionStillValid()) {
               _logMoveInStage('cancelled_during_backoff', attempt: attempt);
@@ -1765,10 +2252,13 @@ class AppProvider extends ChangeNotifier {
             continue;
           }
           _isOnline = false;
+          unawaited(loadAll());
           throw const CrudFailure(
-            'The server did not confirm move-in in time. Your request was preserved — tap Move In again or refresh to verify without creating duplicates.',
+            'The server did not confirm move-in in time. Your request was preserved — tap Save again or refresh to verify without creating duplicates.',
+            uncertainOutcome: true,
           );
         } on TimeoutException {
+          slowNoticeTimer?.cancel();
           _logMoveInStage(
             'rpc_timeout',
             attempt: attempt,
@@ -1778,7 +2268,34 @@ class AppProvider extends ChangeNotifier {
           if (!sessionStillValid()) {
             throw const CrudFailure('Session changed. Move-in cancelled.');
           }
-          if (attempt - 1 < moveInRetryDelays.length) {
+          // Authoritative metadata-only reconciliation strictly by exact
+          // request-bound docIds FIRST: recovers a committed upload without
+          // re-uploading large document bytes.
+          if (canReconcileByDocIds) {
+            onStatusChanged?.call('Checking whether your details were saved...');
+            final check = await _reconcileMoveInFromServer(
+              tenantToSend,
+              leaseTemplate,
+              priorLeaseIds,
+              expectedDocIds: assignedDocIds,
+              allowExistingLeaseMatch: isRecoveryRetry,
+            );
+            if (!sessionStillValid()) {
+              throw const CrudFailure('Session changed. Move-in cancelled.');
+            }
+            if (check.matched != null) {
+              _logMoveInStage('reconcile_recovered', attempt: attempt);
+              rpcRes = check.matched;
+              break;
+            }
+            if (check.occupiedByOther) {
+              unawaited(_store.clearPendingMoveInKey(fp));
+              throw const CrudFailure('This flat is already occupied.');
+            }
+          }
+          // Never blindly re-upload multi-KB/MB Base64 document payloads while
+          // the original timed-out upload may still be running on a slow uplink.
+          if (!hasLargeDocuments && attempt - 1 < moveInRetryDelays.length) {
             await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
             if (!sessionStillValid()) {
               _logMoveInStage('cancelled_during_backoff', attempt: attempt);
@@ -1787,10 +2304,13 @@ class AppProvider extends ChangeNotifier {
             continue;
           }
           _isOnline = false;
+          unawaited(loadAll());
           throw const CrudFailure(
-            'Move-in timed out before confirmation. Tap Move In again or refresh to safely verify without creating duplicates.',
+            'Your connection timed out before confirmation. Your details may still be saving — refresh or tap Save again to verify without re-uploading duplicates.',
+            uncertainOutcome: true,
           );
         } catch (e) {
+          slowNoticeTimer?.cancel();
           if (e is CrudFailure) rethrow;
           _logMoveInStage(
             'rpc_err',
@@ -1801,7 +2321,29 @@ class AppProvider extends ChangeNotifier {
           if (!sessionStillValid()) {
             throw const CrudFailure('Session changed. Move-in cancelled.');
           }
-          if (attempt - 1 < moveInRetryDelays.length) {
+          if (canReconcileByDocIds) {
+            onStatusChanged?.call('Checking whether your details were saved...');
+            final check = await _reconcileMoveInFromServer(
+              tenantToSend,
+              leaseTemplate,
+              priorLeaseIds,
+              expectedDocIds: assignedDocIds,
+              allowExistingLeaseMatch: isRecoveryRetry,
+            );
+            if (!sessionStillValid()) {
+              throw const CrudFailure('Session changed. Move-in cancelled.');
+            }
+            if (check.matched != null) {
+              _logMoveInStage('reconcile_recovered', attempt: attempt);
+              rpcRes = check.matched;
+              break;
+            }
+            if (check.occupiedByOther) {
+              unawaited(_store.clearPendingMoveInKey(fp));
+              throw const CrudFailure('This flat is already occupied.');
+            }
+          }
+          if (!hasLargeDocuments && attempt - 1 < moveInRetryDelays.length) {
             await Future<void>.delayed(moveInRetryDelays[attempt - 1]);
             if (!sessionStillValid()) {
               _logMoveInStage('cancelled_during_backoff', attempt: attempt);
@@ -1810,17 +2352,26 @@ class AppProvider extends ChangeNotifier {
             continue;
           }
           _isOnline = false;
+          unawaited(loadAll());
           throw const CrudFailure(
-            'Connection lost while completing move-in. Tap Move In again or refresh to safely recover without creating duplicates.',
+            'Connection lost while completing move-in. Tap Save again or refresh to safely verify without creating duplicates.',
+            uncertainOutcome: true,
           );
         }
       }
 
-      createdTenant = rpcRes.tenant;
-      createdLease = rpcRes.lease;
-      updatedFlat = rpcRes.flat;
+      final resolvedMoveIn = rpcRes;
+      if (resolvedMoveIn == null) {
+        throw const CrudFailure(
+          'Could not confirm move-in. Refresh to verify.',
+          uncertainOutcome: true,
+        );
+      }
+      createdTenant = resolvedMoveIn.tenant;
+      createdLease = resolvedMoveIn.lease;
+      updatedFlat = resolvedMoveIn.flat;
       _isOnline = true;
-      unawaited(_store.clearPendingMoveInKey());
+      unawaited(_store.clearPendingMoveInKey(fp));
     }
 
     final enriched = _enrichLease(
@@ -2005,11 +2556,34 @@ class AppProvider extends ChangeNotifier {
       _isOnline = true;
     } else {
       try {
-        updated = await _api.moveOut(leaseId, date);
+        updated = await _api
+            .moveOut(leaseId, date)
+            .timeout(const Duration(seconds: 20));
         _isOnline = true;
+      } on PostgrestException catch (e) {
+        if (_isDefinitiveRejection(e)) {
+          throw CrudFailure(_friendlyCrudError('save move-out', e));
+        }
+        _isOnline = false;
+        unawaited(loadAll());
+        throw const CrudFailure(
+          'Could not confirm move-out. Refreshing to verify whether move-out was saved.',
+          uncertainOutcome: true,
+        );
+      } on TimeoutException {
+        _isOnline = false;
+        unawaited(loadAll());
+        throw const CrudFailure(
+          'Move-out timed out before confirmation. Refreshing to verify whether move-out was saved.',
+          uncertainOutcome: true,
+        );
       } catch (_) {
         _isOnline = false;
-        throw const CrudFailure('Could not save move-out. Refresh and retry.');
+        unawaited(loadAll());
+        throw const CrudFailure(
+          'Connection lost while saving move-out. Refresh to verify before retrying.',
+          uncertainOutcome: true,
+        );
       }
     }
     final result = updated != null
@@ -2137,6 +2711,18 @@ class AppProvider extends ChangeNotifier {
       unawaited(
         _mirror(const {'leases', 'payments'}).catchError((Object _) {}),
       );
+      final confirmedKeys = freshLeasePayments
+          .map((p) => p.paymentKey)
+          .whereType<String>()
+          .where((k) => k.isNotEmpty)
+          .toSet();
+      if (confirmedKeys.isNotEmpty) {
+        unawaited(
+          _store
+              .pruneConfirmedPendingPaymentKeys(confirmedKeys)
+              .catchError((Object _) {}),
+        );
+      }
       _logStage(
         'collectRent',
         'reconcile_lease_ok',
@@ -2166,8 +2752,26 @@ class AppProvider extends ChangeNotifier {
     final calcSw = Stopwatch()..start();
     final l = getLease(batch.first.leaseId)!;
     final previous = getPaymentsByLease(l.id!);
-    final localRecovered = _recoverByPaymentKey(_payments, batch, l);
+
+    // Reuse any durable pending payment keys persisted before a browser
+    // refresh or ambiguous network failure for this exact financial payload.
+    final payFp = AppConfig.isDemoMode
+        ? null
+        : _paymentBatchFingerprint(l, batch);
+    final persistedKeys = payFp == null
+        ? null
+        : await _store.getPendingPaymentKeys(payFp);
+    final effectiveBatch =
+        (persistedKeys != null && persistedKeys.length == batch.length)
+        ? [
+            for (var i = 0; i < batch.length; i++)
+              batch[i].copyWith(paymentKey: persistedKeys[i]),
+          ]
+        : batch;
+
+    final localRecovered = _recoverByPaymentKey(_payments, effectiveBatch, l);
     if (localRecovered != null) {
+      if (payFp != null) unawaited(_store.clearPendingPaymentKeys(payFp));
       _logStage(
         'collectRent',
         'local_key_recovered',
@@ -2176,11 +2780,35 @@ class AppProvider extends ChangeNotifier {
       );
       return localRecovered.map(_enrichPayment).toList();
     }
+    if (persistedKeys != null && persistedKeys.length == batch.length) {
+      // Reconcile server state FIRST before re-submitting after a browser
+      // refresh or ambiguous failure.
+      final reconciled = await _reconcileLeasePayments(l.id!);
+      if (reconciled && _isOnline) {
+        final freshLease = getLease(l.id!) ?? l;
+        final recovered = _recoverByPaymentKey(
+          _payments,
+          effectiveBatch,
+          freshLease,
+        );
+        if (recovered != null) {
+          unawaited(_store.clearPendingPaymentKeys(payFp));
+          _logStage(
+            'collectRent',
+            'persisted_key_recovered',
+            elapsedMs: totalSw.elapsedMilliseconds,
+            count: recovered.length,
+          );
+          return recovered.map(_enrichPayment).toList();
+        }
+      }
+    }
+
     final rows = <RentPayment>[];
     final keys = _payments.map((p) => p.paymentKey).whereType<String>().toSet();
     DateTime? lastPeriod;
     var seq = _payments.fold<int>(0, (n, p) => (p.id ?? 0) > n ? p.id! : n);
-    for (final p in batch) {
+    for (final p in effectiveBatch) {
       final rate = l.rate(DateTime(p.year, p.month));
       if (p.leaseId != l.id ||
           (p.monthlyRent != null && p.monthlyRent != rate)) {
@@ -2236,7 +2864,7 @@ class AppProvider extends ChangeNotifier {
         throw const CrudFailure('Rent Already Settled');
       }
       if ((advance - preview.advancePayment).abs() > 0.005 ||
-          (advance > 0 && (p.paymentKey == null || p != batch.last))) {
+          (advance > 0 && (p.paymentKey == null || p != effectiveBatch.last))) {
         throw const CrudFailure(
           'Confirm the advance credit before recording it.',
         );
@@ -2262,17 +2890,52 @@ class AppProvider extends ChangeNotifier {
       elapsedMs: calcSw.elapsedMilliseconds,
       count: rows.length,
     );
+    if (payFp != null) {
+      await _store.savePendingPaymentKeys(
+        payFp,
+        rows.map((r) => r.paymentKey!).toList(),
+      );
+    }
     final List<RentPayment> saved;
     final rpcSw = Stopwatch()..start();
     try {
       saved = AppConfig.isDemoMode
           ? rows
-          : await _api.recordBatch(l, previous, rows);
+          : await _api
+                .recordBatch(l, previous, rows)
+                .timeout(const Duration(seconds: 25));
       _logStage(
         'collectRent',
         'rpc_ok',
         elapsedMs: rpcSw.elapsedMilliseconds,
         count: saved.length,
+      );
+    } on TimeoutException {
+      _logStage(
+        'collectRent',
+        'rpc_timeout',
+        elapsedMs: rpcSw.elapsedMilliseconds,
+        code: 'timeout',
+      );
+      final reconciled = await _reconcileLeasePayments(l.id!);
+      if (reconciled && _isOnline) {
+        final freshLease = getLease(l.id!) ?? l;
+        final recovered = _recoverByPaymentKey(_payments, rows, freshLease);
+        if (recovered != null) {
+          if (payFp != null) unawaited(_store.clearPendingPaymentKeys(payFp));
+          _logStage(
+            'collectRent',
+            'timeout_key_recovered',
+            elapsedMs: totalSw.elapsedMilliseconds,
+            count: recovered.length,
+          );
+          return recovered.map(_enrichPayment).toList();
+        }
+      }
+      _isOnline = false;
+      throw const CrudFailure(
+        'Payment confirmation timed out. Please refresh to verify whether the payment was recorded before retrying.',
+        uncertainOutcome: true,
       );
     } on PostgrestException catch (e) {
       _logStage(
@@ -2281,18 +2944,25 @@ class AppProvider extends ChangeNotifier {
         elapsedMs: rpcSw.elapsedMilliseconds,
         code: e.code ?? 'postgrest',
       );
-      if (e.code != 'P0001' && e.code != '23505') rethrow;
+      if (e.code != 'P0001' && e.code != '23505') {
+        if (payFp != null && _isDefinitiveRejection(e)) {
+          unawaited(_store.clearPendingPaymentKeys(payFp));
+        }
+        rethrow;
+      }
       // Targeted single-lease reconciliation avoids downloading all 5 tables +
       // base64 tenant attachments when verifying a payment conflict or retry.
       final reconciled = await _reconcileLeasePayments(l.id!);
       if (!reconciled || !_isOnline) {
         throw const CrudFailure(
           'Cannot verify payment. Reconnect and refresh before retrying.',
+          uncertainOutcome: true,
         );
       }
       final freshLease = getLease(l.id!) ?? l;
       final recovered = _recoverByPaymentKey(_payments, rows, freshLease);
       if (recovered != null) {
+        if (payFp != null) unawaited(_store.clearPendingPaymentKeys(payFp));
         _logStage(
           'collectRent',
           'server_key_recovered',
@@ -2301,6 +2971,7 @@ class AppProvider extends ChangeNotifier {
         );
         return recovered.map(_enrichPayment).toList();
       }
+      if (payFp != null) unawaited(_store.clearPendingPaymentKeys(payFp));
       if (e.code == '23505') {
         throw const CrudFailure(
           'Payment request key already used for a different payment.',
@@ -2314,13 +2985,37 @@ class AppProvider extends ChangeNotifier {
         elapsedMs: rpcSw.elapsedMilliseconds,
         code: e.runtimeType.toString(),
       );
+      if (!AppConfig.isDemoMode && e is! CrudFailure) {
+        final reconciled = await _reconcileLeasePayments(l.id!);
+        if (reconciled && _isOnline) {
+          final freshLease = getLease(l.id!) ?? l;
+          final recovered = _recoverByPaymentKey(_payments, rows, freshLease);
+          if (recovered != null) {
+            if (payFp != null) unawaited(_store.clearPendingPaymentKeys(payFp));
+            _logStage(
+              'collectRent',
+              'err_key_recovered',
+              elapsedMs: totalSw.elapsedMilliseconds,
+              count: recovered.length,
+            );
+            return recovered.map(_enrichPayment).toList();
+          }
+        }
+        _isOnline = false;
+        throw const CrudFailure(
+          'Connection lost before payment confirmation. Your request key was saved — refresh or retry to verify without creating a duplicate payment.',
+          uncertainOutcome: true,
+        );
+      }
       rethrow;
     }
     if (saved.length != batch.length) {
       throw const CrudFailure(
         'Payment response incomplete. Refresh to verify.',
+        uncertainOutcome: true,
       );
     }
+    if (payFp != null) unawaited(_store.clearPendingPaymentKeys(payFp));
     _isOnline = true;
     final commitSw = Stopwatch()..start();
     final enriched = saved.map(_enrichPayment).toList();

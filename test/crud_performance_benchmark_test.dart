@@ -472,15 +472,18 @@ void main() {
       monthlyRent: 10000,
     );
 
-    // 1st attempt: server commits, response lost over network.
+    // 1st attempt: server commits, network drops completely (reads also unreachable).
     api.dropFirstResponse = true;
+    api.failReads = true;
     await expectLater(
       () => app.moveIn(tenant, lease, requestKey: reqKey),
       throwsA(isA<CrudFailure>()),
     );
     expect(app.tenants, isEmpty);
 
-    // 2nd attempt with SAME requestKey & SAME payload: recovers exact committed rows without duplicates.
+    // 2nd attempt with SAME requestKey & SAME payload once network returns:
+    // reconciles committed rows without duplicates.
+    api.failReads = false;
     final recovered = await app.moveIn(tenant, lease, requestKey: reqKey);
     expect(recovered.tenant.id, 501);
     expect(recovered.lease.id, 601);
@@ -576,8 +579,9 @@ void main() {
       monthlyRent: 10000,
     );
 
-    // 1st attempt: server commits, response lost (no explicit requestKey passed).
+    // 1st attempt: server commits, network drops (reads also unreachable).
     api.dropFirstResponse = true;
+    api.failReads = true;
     await expectLater(() => app1.moveIn(tenant, lease), throwsA(isA<CrudFailure>()));
 
     // Verify no tenant PII was persisted in SharedPreferences for pendingMoveIn.
@@ -591,7 +595,8 @@ void main() {
     store.activateForUser('acct2', 'acct2');
     expect(await store.getPendingMoveInKey('any'), isNull);
 
-    // Simulate full browser refresh / app restart under Account 1 with a brand-new AppProvider.
+    // Simulate full browser refresh / app restart under Account 1 once network returns.
+    api.failReads = false;
     store.activateForUser('acct1', 'acct1');
     final app2 = AppProvider(api: api, retryDelays: const []);
     addTearDown(app2.dispose);
@@ -723,10 +728,12 @@ void main() {
       leaseEnd: '2027-10-31',
       monthlyRent: 10000,
     );
+    gatewayApi.failReads = true;
     await expectLater(() => appGw.moveIn(t, l), throwsA(isA<CrudFailure>()));
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('dev_gw-test_pendingMoveIn'), isNotNull, reason: 'Pending key must be retained on 502 gateway failure');
 
+    gatewayApi.failReads = false;
     final recovered = await appGw.moveIn(t, l);
     expect(recovered.tenant.id, 501);
     expect(gatewayApi.commitCount, 1);
@@ -774,7 +781,10 @@ void main() {
     expect(timeoutApi.seenKeys.length, 2);
     expect(timeoutApi.seenKeys[0], timeoutApi.seenKeys[1], reason: 'Must reuse exact idempotency key');
 
-    // Scenario B: Lost response AFTER commit -> auto-retries with same key and recovers with 0 duplicates.
+    // Scenario B: Lost response AFTER commit (attachment-free Move-In < 1 KB)
+    // skips fuzzy metadata matching and replays the exact idempotency key to
+    // move_in_tenant so PostgreSQL's app.move_in_requests ledger adjudicates
+    // authoritatively with 0 duplicates.
     store.activateForUser('auto-lost', 'auto-lost');
     await store.clearAllForCurrentUser();
     final lostApi = _IdempotentMoveInApi()..dropFirstResponse = true;
@@ -844,14 +854,18 @@ void main() {
     store.activateForUser('acct-cancel', 'acct-cancel');
     await store.clearAllForCurrentUser();
 
-    final api = _IdempotentMoveInApi()..gatewayErrorOnFirst = true;
+    final api = _IdempotentMoveInApi()
+      ..gatewayErrorOnFirst = true
+      ..failReads = true;
     final app = AppProvider(
       api: api,
       retryDelays: const [],
       moveInRetryDelays: const [Duration(milliseconds: 120)],
     );
     addTearDown(app.dispose);
+    api.failReads = false;
     await app.bindSession('acct-cancel');
+    api.failReads = true;
 
     final future = app.moveIn(
       Tenant(name: 'Logout Test', phone: '+919876500111'),
@@ -1078,7 +1092,26 @@ class _IdempotentMoveInApi extends _BenchmarkApi {
   bool gatewayErrorOnFirst = false;
   bool hangBeforeCommitOnFirst = false;
   bool definitiveErrorOnFirst = false;
+  bool failReads = false;
   int commitCount = 0;
+
+  @override
+  Future<List<Flat>> getFlats({int? buildingId}) async {
+    if (failReads) throw Exception('Network offline');
+    return super.getFlats(buildingId: buildingId);
+  }
+
+  @override
+  Future<List<Lease>> getLeases({int? buildingId}) async {
+    if (failReads) throw Exception('Network offline');
+    return super.getLeases();
+  }
+
+  @override
+  Future<List<Tenant>> getTenants() async {
+    if (failReads) throw Exception('Network offline');
+    return super.getTenants();
+  }
   final List<String> seenKeys = [];
   final Map<String, ({String sig, Tenant tenant, Lease lease, Flat flat})> _ledger = {};
 

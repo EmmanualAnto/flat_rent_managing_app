@@ -323,36 +323,210 @@ class DataStore {
     await _persist(const {'pendingOps'});
   }
 
-  /// Account-scoped durable move-in idempotency key (stores ONLY a non-reversible
-  /// payload fingerprint and opaque request key — never tenant PII).
-  Future<String?> getPendingMoveInKey(String fingerprint) async {
+  static const int _maxPendingEntries = 24;
+
+  Future<Map<String, Map<String, dynamic>>> _readPendingMap(
+    String bucket,
+  ) async {
     try {
       final prefs = _prefs ??= await SharedPreferences.getInstance();
-      final raw = prefs.getString(_k('pendingMoveIn'));
-      if (raw == null || raw.isEmpty) return null;
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      if (decoded['fp'] == fingerprint && decoded['key'] is String) {
-        return decoded['key'] as String;
+      final raw = prefs.getString(_k(bucket));
+      if (raw == null || raw.isEmpty) return {};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return {};
+      // Multi-entry format: { "entries": { "<fp>": { ... } } }
+      final entries = decoded['entries'];
+      if (entries is Map) {
+        final out = <String, Map<String, dynamic>>{};
+        entries.forEach((k, v) {
+          if (k is String && v is Map) {
+            out[k] = Map<String, dynamic>.from(v);
+          }
+        });
+        return out;
+      }
+      // Backwards-compatible migration from legacy single-slot { "fp": ..., ... }.
+      final legacyFp = decoded['fp'];
+      if (legacyFp is String && legacyFp.isNotEmpty) {
+        final copy = Map<String, dynamic>.from(decoded)..remove('fp');
+        copy.putIfAbsent('ts', () => DateTime.now().millisecondsSinceEpoch);
+        return {legacyFp: copy};
       }
     } catch (_) {}
-    return null;
+    return {};
   }
 
-  Future<void> savePendingMoveInKey(String fingerprint, String key) async {
+  Future<void> _writePendingMap(
+    String bucket,
+    Map<String, Map<String, dynamic>> map,
+  ) async {
     try {
       final prefs = _prefs ??= await SharedPreferences.getInstance();
-      await prefs.setString(
-        _k('pendingMoveIn'),
-        jsonEncode({'fp': fingerprint, 'key': key}),
-      );
+      if (map.isEmpty) {
+        await prefs.remove(_k(bucket));
+        return;
+      }
+      if (map.length > _maxPendingEntries) {
+        final ordered = map.entries.toList()
+          ..sort(
+            (a, b) =>
+                ((a.value['ts'] as num?)?.toInt() ?? 0).compareTo(
+                  (b.value['ts'] as num?)?.toInt() ?? 0,
+                ),
+          );
+        while (ordered.length > _maxPendingEntries) {
+          map.remove(ordered.removeAt(0).key);
+        }
+      }
+      await prefs.setString(_k(bucket), jsonEncode({'entries': map}));
     } catch (_) {}
   }
 
-  Future<void> clearPendingMoveInKey() async {
-    try {
-      final prefs = _prefs ??= await SharedPreferences.getInstance();
-      await prefs.remove(_k('pendingMoveIn'));
-    } catch (_) {}
+  /// Account-scoped multi-entry durable move-in idempotency store (stores ONLY
+  /// non-reversible fingerprints, opaque request keys, and request-bound doc IDs
+  /// — never tenant PII or attachment bytes).
+  Future<({String key, List<String> docIds})?> getPendingMoveIn(
+    String fingerprint,
+  ) async {
+    final map = await _readPendingMap('pendingMoveIn');
+    final entry = map[fingerprint];
+    if (entry == null || entry['key'] is! String) return null;
+    final rawIds = entry['docIds'];
+    final docIds = rawIds is List ? rawIds.map((e) => '$e').toList() : <String>[];
+    return (key: entry['key'] as String, docIds: docIds);
+  }
+
+  Future<String?> getPendingMoveInKey(String fingerprint) async =>
+      (await getPendingMoveIn(fingerprint))?.key;
+
+  Future<void> savePendingMoveIn(
+    String fingerprint,
+    String key, {
+    List<String> docIds = const [],
+  }) async {
+    final map = await _readPendingMap('pendingMoveIn');
+    map[fingerprint] = {
+      'key': key,
+      if (docIds.isNotEmpty) 'docIds': docIds,
+      'ts': DateTime.now().millisecondsSinceEpoch,
+    };
+    await _writePendingMap('pendingMoveIn', map);
+  }
+
+  Future<void> savePendingMoveInKey(String fingerprint, String key) =>
+      savePendingMoveIn(fingerprint, key);
+
+  Future<void> clearPendingMoveInKey([String? fingerprint]) async {
+    if (fingerprint == null) {
+      await _writePendingMap('pendingMoveIn', {});
+      return;
+    }
+    final map = await _readPendingMap('pendingMoveIn');
+    if (map.remove(fingerprint) != null) {
+      await _writePendingMap('pendingMoveIn', map);
+    }
+  }
+
+  /// Account-scoped multi-entry durable document-upload idempotency store
+  /// (stores ONLY fingerprint, opaque request key, and request-bound doc IDs).
+  Future<({String key, List<String> docIds})?> getPendingDocUpload(
+    String fingerprint,
+  ) async {
+    final map = await _readPendingMap('pendingDocUpload');
+    final entry = map[fingerprint];
+    if (entry == null || entry['key'] is! String) return null;
+    final rawIds = entry['docIds'];
+    final docIds = rawIds is List ? rawIds.map((e) => '$e').toList() : <String>[];
+    return (key: entry['key'] as String, docIds: docIds);
+  }
+
+  Future<String?> getPendingDocUploadKey(String fingerprint) async =>
+      (await getPendingDocUpload(fingerprint))?.key;
+
+  Future<void> savePendingDocUpload(
+    String fingerprint,
+    String key, {
+    List<String> docIds = const [],
+  }) async {
+    final map = await _readPendingMap('pendingDocUpload');
+    map[fingerprint] = {
+      'key': key,
+      if (docIds.isNotEmpty) 'docIds': docIds,
+      'ts': DateTime.now().millisecondsSinceEpoch,
+    };
+    await _writePendingMap('pendingDocUpload', map);
+  }
+
+  Future<void> savePendingDocUploadKey(String fingerprint, String key) =>
+      savePendingDocUpload(fingerprint, key);
+
+  Future<void> clearPendingDocUploadKey([String? fingerprint]) async {
+    if (fingerprint == null) {
+      await _writePendingMap('pendingDocUpload', {});
+      return;
+    }
+    final map = await _readPendingMap('pendingDocUpload');
+    if (map.remove(fingerprint) != null) {
+      await _writePendingMap('pendingDocUpload', map);
+    }
+  }
+
+  /// Account-scoped multi-entry durable rent-payment idempotency store.
+  Future<List<String>?> getPendingPaymentKeys(String fingerprint) async {
+    final map = await _readPendingMap('pendingPayment');
+    final entry = map[fingerprint];
+    if (entry == null || entry['keys'] is! List) return null;
+    return (entry['keys'] as List).map((e) => '$e').toList();
+  }
+
+  Future<void> savePendingPaymentKeys(
+    String fingerprint,
+    List<String> keys,
+  ) async {
+    final map = await _readPendingMap('pendingPayment');
+    map[fingerprint] = {
+      'keys': keys,
+      'ts': DateTime.now().millisecondsSinceEpoch,
+    };
+    await _writePendingMap('pendingPayment', map);
+  }
+
+  Future<void> clearPendingPaymentKeys([String? fingerprint]) async {
+    if (fingerprint == null) {
+      await _writePendingMap('pendingPayment', {});
+      return;
+    }
+    final map = await _readPendingMap('pendingPayment');
+    if (map.remove(fingerprint) != null) {
+      await _writePendingMap('pendingPayment', map);
+    }
+  }
+
+  /// Prunes ONLY persisted payment-key entries whose keys are all authoritatively
+  /// confirmed present on the server, leaving unresolved operations intact.
+  Future<void> pruneConfirmedPendingPaymentKeys(
+    Set<String> confirmedPaymentKeys,
+  ) async {
+    if (confirmedPaymentKeys.isEmpty) return;
+    final map = await _readPendingMap('pendingPayment');
+    if (map.isEmpty) return;
+    var changed = false;
+    final toRemove = <String>[];
+    for (final e in map.entries) {
+      final rawKeys = e.value['keys'];
+      if (rawKeys is List &&
+          rawKeys.isNotEmpty &&
+          rawKeys.every((k) => confirmedPaymentKeys.contains('$k'))) {
+        toRemove.add(e.key);
+      }
+    }
+    for (final fp in toRemove) {
+      map.remove(fp);
+      changed = true;
+    }
+    if (changed) {
+      await _writePendingMap('pendingPayment', map);
+    }
   }
 
   Future<void> removePendingOp(int index) async { await _ensureLoaded(); if (index < _pendingOps.length) { _pendingOps.removeAt(index); await _persist(); } }
@@ -451,6 +625,9 @@ class DataStore {
     _lastMirroredVersion = 0;
     _persistQueue = null;
     _dirtyKeys.clear();
+    await clearPendingMoveInKey();
+    await clearPendingDocUploadKey();
+    await clearPendingPaymentKeys();
     await _persist();
   }
 

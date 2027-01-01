@@ -133,7 +133,9 @@ class _OnDemandDocApi extends ApiService {
       documents: [
         ...tenants.first.documents,
         {
-          'id': 'doc_2_newdoc',
+          'id': (documents.first['id'] ?? '').trim().isNotEmpty
+              ? documents.first['id']!
+              : 'doc_2_newdoc',
           'name': documents.first['name'] ?? 'New',
           'fileName': documents.first['fileName'] ?? 'new.pdf',
           'type': 'pdf',
@@ -395,14 +397,15 @@ void main() {
       },
     ]);
 
-    expect(api.addDocCalls, 2);
-    expect(api.seenAddRequestKeys.length, 2);
+    // Server-first metadata reconciliation recovers the committed attachment
+    // in a single upload call without re-uploading attachment bytes.
+    expect(api.addDocCalls, 1);
+    expect(api.seenAddRequestKeys.length, 1);
     expect(api.seenAddRequestKeys[0], isNotNull);
-    expect(api.seenAddRequestKeys[0], api.seenAddRequestKeys[1]);
     expect(
       saved.documents.length,
       2,
-      reason: 'Retry must recover without creating duplicate attachment',
+      reason: 'Reconciliation must recover without creating duplicate attachment',
     );
   });
 
